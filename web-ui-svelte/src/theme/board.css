@@ -20,10 +20,14 @@
   overflow: visible;
 }
 
-/* Slow drift tied to page scroll, where the browser supports scroll-driven animation. */
+/* Slow drift tied to page scroll, where the browser supports scroll-driven animation.
+   The range is a fixed scroll distance, not the page's length: the board moves 150px over
+   the first 2500px scrolled and then holds. Tied to page length instead, the same scroll
+   moved the board by different amounts on different pages, and a jump deep into a very long
+   page (the API reference) left it far from where every other page shows it. */
 @keyframes board-drift {
   to {
-    transform: translateY(-300px);
+    transform: translateY(-150px);
   }
 }
 
@@ -31,6 +35,7 @@
   .scn {
     animation: board-drift linear both;
     animation-timeline: scroll(root);
+    animation-range: 0px 2500px;
   }
 }
 
