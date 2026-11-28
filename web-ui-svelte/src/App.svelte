@@ -3,6 +3,9 @@
   import Header, { type Section } from './components/Header.svelte'
   import { matchRoute, router } from './lib/router.svelte'
   import DashboardPage from './pages/DashboardPage.svelte'
+  import JobFormPage from './pages/JobFormPage.svelte'
+  import JobPage from './pages/JobPage.svelte'
+  import JobsPage from './pages/JobsPage.svelte'
   import LoginPage from './pages/LoginPage.svelte'
   import NotFoundPage from './pages/NotFoundPage.svelte'
   import WorkersPage from './pages/WorkersPage.svelte'
@@ -72,13 +75,13 @@
     {#if view.page === 'dashboard'}
       <DashboardPage />
     {:else if view.page === 'jobs'}
-      <NotFoundPage />
+      <JobsPage />
     {:else if view.page === 'job-new'}
-      <NotFoundPage />
+      <JobFormPage />
     {:else if view.page === 'job'}
-      <NotFoundPage />
+      {#key view.id}<JobPage id={view.id} />{/key}
     {:else if view.page === 'job-edit'}
-      <NotFoundPage />
+      {#key view.id}<JobFormPage id={view.id} />{/key}
     {:else if view.page === 'runs'}
       <NotFoundPage />
     {:else if view.page === 'run'}
