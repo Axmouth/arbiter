@@ -604,6 +604,11 @@ pub async fn get_run(
     }
 }
 
+/// How often a run's stream looks for new output while the run is running.
+const RUN_STREAM_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Longest a run's stream waits for a change notification before re-reading the run anyway.
+const RUN_STREAM_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Server-Sent Events stream of a single run's state and captured output as it executes,
 /// pushing a fresh `JobRun` snapshot on each runs-change notification and closing once the
 /// run reaches a terminal state. Authenticated by the session cookie; tenant-scoped.
@@ -662,9 +667,19 @@ pub async fn run_stream(
             if terminal {
                 break;
             }
+            // Appending output does not fire the runs notification (only claim and finalize
+            // do), so while the run is running the stream checks for new chunks on a short
+            // interval. Without that, a run shorter than the backstop would deliver all of
+            // its output at the end. A queued run has no output yet, so it waits on the
+            // notification with the slow backstop.
+            let wait = if matches!(run.state, arbiter_core::JobRunState::Running) {
+                RUN_STREAM_LOG_INTERVAL
+            } else {
+                RUN_STREAM_BACKSTOP
+            };
             tokio::select! {
                 _ = store.await_runs_change() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
+                _ = tokio::time::sleep(wait) => {}
             }
         }
     };

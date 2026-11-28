@@ -127,7 +127,8 @@ at claim time:
   `GET /api/v1/runs/stream` (a lightweight `change` ping on the `arbiter_runs` notify channel
   that the dashboard and job-detail history use to refetch on change instead of polling), and
   `GET /api/v1/runs/{id}/stream` (a payload stream of one run's state + live output that
-  closes on terminal), plus change-ping feeds for jobs (`GET /api/v1/jobs/stream`) and
+  closes on terminal; output appends fire no notification, so while the run is running the
+  stream checks for new chunks every second), plus change-ping feeds for jobs (`GET /api/v1/jobs/stream`) and
   workers (`GET /api/v1/workers/stream`). Two reusable helpers in api `sse.rs`:
   `change_stream` (ping, paired with the `useChangeStream` hook) and `snapshot_stream`
   (payload, paired with `useRunStream` / the rotation progress). Every list page (runs, jobs,
