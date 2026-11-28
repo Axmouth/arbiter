@@ -368,14 +368,15 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[WIP]` Svelte interface (`web-ui-svelte/`, see IMPLEMENTED_SURFACE.md). Open items:
   `[PLANNED]` the admin pages the React UI has (Secrets, DbConfigs with inline secret
   creation, Tenants, Users, Keyholders with rotation progress);
-  `[PLANNED]` filter runs by state with a count per state, which needs a `state` filter on
-  `GET /runs` and a counts endpoint (both stores + conformance cases), and would also give
-  the Overview exact totals in place of counting the newest 1000 runs;
+  `[DONE]` filter runs by state with a count per state (`state` on `GET /runs`, plus
+  `GET /runs/counts`; both stores, two conformance cases), which also gives the Overview
+  exact totals;
   `[PLANNED]` a "last run per job" read for the job list, which today takes the newest 500
   runs plus one lookup per job that is not among them;
-  `[PLANNED]` decide whether it replaces `web-ui`, and if so build it into `ui_dist`, move
-  the ts-rs export target, and rewrite `DESIGN.md`, whose rules (no parallax, borders over
-  shadows) it does not follow;
+  `[DONE]` `DESIGN.md` rewritten for its design language, which replaces Calm
+  Infrastructure;
+  `[PLANNED]` decide whether it replaces `web-ui`, and if so build it into `ui_dist` and move
+  the ts-rs export target;
   `[PLANNED]` a designed narrow-screen layout.
 - `[PLANNED]` Live log streaming view + run detail.
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
@@ -417,7 +418,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   `AppRouter` + a flagged const) is now just the exported router; `useAuth`/the auth context
   moved to `auth/useAuth.ts` so `AuthContext.tsx` exports only the provider; `WorkersPage`
   uses a ticking `now` state instead of `Date.now()` in render. `eslint .` is clean.
-- `[WIP]` UI polish pass toward the "Calm Infrastructure" design language (`DESIGN.md`).
+- `[WIP]` UI polish pass on the React interface toward the "Calm Infrastructure" design
+  language. That language has since been replaced (see `DESIGN.md`), so this item is
+  historical and only matters while the React interface is kept.
   `[DONE]` theme foundation: retuned the CSS-variable palette to graphite-dark-by-default
   (dusty indigo accent) with a warm parchment + copper light mode under `[data-theme='light']`,
   a slightly smaller/crisp type base (15px body), and a calmer running-pulse. All pages inherit

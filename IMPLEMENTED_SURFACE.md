@@ -172,19 +172,18 @@ existing `secret:<name>` reference or creates a new secret inline (shared `useCr
 without leaving the form.
 
 **Second interface, Experimental:** `web-ui-svelte/` is a Svelte 5 + Vite rewrite of the
-interface in a different visual direction (glass panels over an isometric circuit-board
-background, dark and lavender light themes), not the Calm Infrastructure language of
-`DESIGN.md`. It is not built into `ui_dist` and the api role does not serve it; run it with
+interface in the design language of `DESIGN.md` (glass panels over an isometric circuit-board
+background, dark and lavender light themes). It is not built into `ui_dist` and the api role does not serve it; run it with
 `npm run dev` against a local node. Pages: Overview, Jobs, job page, job form (all six runner
-types, env vars, retry settings, schedule preview, DB-config picker), Runs (job and time
-filters in the address, load-more), run page (live output over the per-run SSE; long logs
+types, env vars, retry settings, schedule preview, DB-config picker), Runs (job, time and
+state filters in the address, a count per state, load-more), run page (live output over the per-run SSE; long logs
 collapsed to their start and end, the middle paged in on request), Workers, Sign in, and an
 API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
 Not there yet: Secrets, DbConfigs, Tenants, Users, Keyholders. See its README.
 
 ## Testing
 
-- `arbiter-store-tests`: 134 backend conformance cases (both backends).
+- `arbiter-store-tests`: 144 backend conformance cases (both backends).
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker

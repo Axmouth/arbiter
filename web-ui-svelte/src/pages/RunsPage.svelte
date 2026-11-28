@@ -1,9 +1,10 @@
 <script lang="ts">
+  import type { JobRunState } from '$types'
   import Dropdown from '../components/Dropdown.svelte'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { listJobs, listRuns, streams } from '../lib/api'
-  import { formatDuration, runDurationMs } from '../lib/format'
+  import { countRuns, listJobs, listRuns, streams } from '../lib/api'
+  import { formatDuration, plural, runDurationMs, runStateOrder, runStates } from '../lib/format'
   import { jobName, refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import { queryParam, setQueryParams } from '../lib/router.svelte'
@@ -19,14 +20,12 @@
   ]
   const DEFAULT_RANGE: Range = '1h'
 
-  // Filters live in the address (?job=...&range=...), so a filtered view can be linked to,
-  // and survives a reload and the back button.
-  //
-  // There is no filter by state: the API cannot filter or count runs by state yet, and
-  // filtering only the rows already loaded would hide matches further down the list.
+  // Filters live in the address (?job=...&range=...&state=...), so a filtered view can be
+  // linked to, and survives a reload and the back button.
   const jobFilter = $derived(queryParam('job') ?? '')
   const range = $derived(ranges.find((r) => r.value === queryParam('range')) ?? ranges[0])
-  const filtered = $derived(jobFilter !== '' || range.value !== DEFAULT_RANGE)
+  const stateFilter = $derived(runStateOrder.find((state) => state === queryParam('state')) ?? null)
+  const filtered = $derived(jobFilter !== '' || stateFilter !== null || range.value !== DEFAULT_RANGE)
 
   let limit = $state(PAGE_SIZE)
 
@@ -37,24 +36,32 @@
   ])
 
   // The window of newest runs grows with "Load more" and is reloaded whole on each change,
-  // so the state of every run shown stays current.
+  // so the state of every run shown stays current. The counts cover the job and time range
+  // but not the state filter, so each state button shows how many runs it would give.
   const result = polled(
     async () => {
       refreshNames()
       // Read before the first await, so a change to any of them reloads the list.
       const byJobId = jobFilter || undefined
+      const state = stateFilter ?? undefined
       const after = range.ms === null ? undefined : new Date(Date.now() - range.ms).toISOString()
       const pageLimit = limit
-      const runs = await listRuns({ after, byJobId, limit: pageLimit })
-      return { runs, at: Date.now(), full: runs.length >= pageLimit }
+      const [counts, runs] = await Promise.all([
+        countRuns({ after, byJobId }),
+        listRuns({ after, byJobId, state, limit: pageLimit }),
+      ])
+      return { counts, runs, at: Date.now() }
     },
     { stream: streams.runs },
   )
 
+  const counts = $derived(result.data?.counts)
   const runs = $derived(result.data?.runs ?? [])
   const at = $derived(result.data?.at ?? Date.now())
-  // A full window means there may be more runs than were read.
-  const mayHaveMore = $derived(result.data?.full ?? false)
+  const totalAll = $derived(
+    counts ? counts.queued + counts.running + counts.succeeded + counts.failed + counts.cancelled : 0,
+  )
+  const totalShown = $derived(counts ? (stateFilter ? counts[stateFilter] : totalAll) : 0)
 
   function setFilter(changes: Record<string, string | null>) {
     limit = PAGE_SIZE
@@ -63,21 +70,32 @@
 
   const setJob = (value: string) => setFilter({ job: value || null })
   const setRange = (value: Range) => setFilter({ range: value === DEFAULT_RANGE ? null : value })
-  const clearFilters = () => setFilter({ job: null, range: null })
+  const setState = (value: JobRunState | null) => setFilter({ state: value })
+  const clearFilters = () => setFilter({ job: null, range: null, state: null })
 </script>
 
 <section class="fg">
   <div class="pagehd">
     <div>
       <h1>Runs</h1>
-      {#if result.data}
-        <div class="sub">{mayHaveMore ? 'The newest ' : ''}{runs.length.toLocaleString()} {runs.length === 1 ? 'run' : 'runs'} {range.phrase}</div>
-      {/if}
+      {#if counts}<div class="sub">{plural(totalAll, 'run')} {range.phrase}</div>{/if}
     </div>
     <div class="tools">
       <Dropdown options={jobOptions} value={jobFilter} label="Filter by job" width="220px" onchange={setJob} />
       <Dropdown options={ranges} value={range.value} label="Time range" width="170px" onchange={setRange} />
     </div>
+  </div>
+
+  <div class="filters" role="group" aria-label="Filter by state">
+    <button class="fbtn" class:sel={stateFilter === null} type="button" aria-pressed={stateFilter === null} onclick={() => setState(null)}>
+      All <span class="m">{counts ? totalAll.toLocaleString() : '-'}</span>
+    </button>
+    {#each runStateOrder as state (state)}
+      <button class="fbtn" class:sel={stateFilter === state} type="button" aria-pressed={stateFilter === state} onclick={() => setState(state)}>
+        <i class="nd {runStates[state].mark}"></i>{runStates[state].label}
+        <span class="m">{counts ? counts[state].toLocaleString() : '-'}</span>
+      </button>
+    {/each}
   </div>
 
   {#if result.error}<p class="notice" role="alert" style="border-top: 0">Could not load runs: {result.error}</p>{/if}
@@ -109,8 +127,8 @@
       </div>
     </div>
     <div class="tfoot">
-      <span>Showing {runs.length.toLocaleString()}{mayHaveMore ? ', newest first' : ''}</span>
-      {#if mayHaveMore}
+      <span>Showing {runs.length.toLocaleString()} of {totalShown.toLocaleString()}</span>
+      {#if runs.length < totalShown}
         <button class="btn" type="button" onclick={() => (limit += PAGE_SIZE)}>Load more</button>
       {/if}
     </div>
@@ -120,7 +138,11 @@
     <div class="empty">
       {#if filtered}
         <h2>No runs match these filters</h2>
-        <p>No runs {jobFilter ? 'for this job' : ''} {range.phrase}.</p>
+        <p>
+          {stateFilter ? `No ${runStates[stateFilter].label.toLowerCase()} runs` : 'No runs'}
+          {jobFilter ? 'for this job' : ''}
+          {range.phrase}.
+        </p>
         <button class="btn" type="button" style="margin-top: 14px" onclick={clearFilters}>Clear filters</button>
       {:else}
         <h2>No runs in the last hour</h2>

@@ -5,6 +5,8 @@ import type {
   JobRun,
   JobSpec,
   ListRunsQuery,
+  RunCounts,
+  RunCountsQuery,
   RunLogPage,
   SharedDbConfig,
   UpdateJobRequest,
@@ -104,6 +106,10 @@ export const getJobEnv = (jobId: string) =>
 
 // Runs. A run carries no output; that is read separately, as log chunks.
 export const listRuns = (query: ListRunsQuery = {}) => request<JobRun[]>('GET', '/api/v1/runs', { query })
+// How many runs are in each state, among the runs the filters cover.
+export const countRuns = (query: RunCountsQuery = {}) =>
+  request<RunCounts>('GET', '/api/v1/runs/counts', { query })
+
 export const getRun = (runId: string) => request<JobRun>('GET', `/api/v1/runs/${id(runId)}`)
 export const cancelRun = (runId: string) => request<void>('POST', `/api/v1/runs/${id(runId)}/cancel`)
 

@@ -2,14 +2,14 @@
   import type { JobRun } from '$types'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { listJobs, listRuns, listWorkers, streams } from '../lib/api'
-  import { formatClock, formatDuration, formatSpan, isOnline, plural, runDurationMs, runStateOrder } from '../lib/format'
+  import { countRuns, listJobs, listRuns, listWorkers, streams } from '../lib/api'
+  import { formatClock, formatDuration, formatSpan, isOnline, plural, runDurationMs } from '../lib/format'
   import { jobName, refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import '../theme/overview.css'
 
   const WINDOW_MS = 60 * 60_000 // the overview looks at the last hour of runs
-  const RUN_LIMIT = 1000 // most runs read for that hour; the counts say so when it is reached
+  const CHART_RUN_LIMIT = 1000 // most runs drawn in the chart; the counts are exact regardless
   const RECENT_ROWS = 6
   const NAMED_CHART_ROWS = 3 // busiest jobs get their own chart row; the rest share one
 
@@ -19,9 +19,17 @@
   const activity = polled(
     async () => {
       refreshNames()
-      const after = new Date(Date.now() - WINDOW_MS).toISOString()
-      const runs = await listRuns({ after, limit: RUN_LIMIT })
-      return { runs, at: Date.now() }
+      const now = Date.now()
+      const after = new Date(now - WINDOW_MS).toISOString()
+      // "due" counts runs whose time has come. The scheduler also queues runs a little
+      // ahead of time; those are not runs of the last hour yet, so only their number is
+      // taken, from the count without an upper bound.
+      const [due, all, runs] = await Promise.all([
+        countRuns({ after, before: new Date(now).toISOString() }),
+        countRuns({ after }),
+        listRuns({ after, limit: CHART_RUN_LIMIT }),
+      ])
+      return { counts: { ...due, queued: all.queued }, total: due.queued + due.running + due.succeeded + due.failed + due.cancelled, runs, at: now }
     },
     { stream: streams.runs },
   )
@@ -41,21 +49,8 @@
   const onlineWorkers = $derived(workerList.filter((worker) => isOnline(worker, workersAt)).length)
 
   const runs = $derived(activity.data?.runs ?? [])
-  // Counted here from the runs read for the chart. If the hour holds more runs than were
-  // read, the total is shown as "1,000+".
-  const counts = $derived.by(() => {
-    if (!activity.data) return undefined
-    const byState = Object.fromEntries(runStateOrder.map((state) => [state, 0])) as Record<
-      (typeof runStateOrder)[number],
-      number
-    >
-    for (const run of runs) byState[run.state]++
-    return byState
-  })
-  // The headline counts runs that have come due. The scheduler queues runs a little ahead of
-  // time, and those are not runs of the last hour yet; they show under "queued".
-  const totalRuns = $derived(runs.filter((run) => Date.parse(run.scheduledFor) <= at).length)
-  const totalCapped = $derived(runs.length >= RUN_LIMIT)
+  const counts = $derived(activity.data?.counts)
+  const totalRuns = $derived(activity.data?.total ?? 0)
   const at = $derived(activity.data?.at ?? Date.now())
   // The scheduler queues runs a little ahead of time. Those appear in the chart, right of
   // "now", but a run that is not due yet is not a recent run.
@@ -131,7 +126,7 @@
   </a>
   <a class="fg stat" href="/runs">
     <span class="top"><span class="lbl">Runs, last hour</span>{@render chevron()}</span>
-    <span class="num">{counts ? totalRuns.toLocaleString() + (totalCapped ? '+' : '') : '-'}</span>
+    <span class="num">{counts ? totalRuns.toLocaleString() : '-'}</span>
     <span class="chip">
       <span class="st"><i class="nd ok"></i>{counts?.succeeded ?? 0} ok</span>
       <span class="st"><i class="nd bad"></i>{counts?.failed ?? 0} failed</span>

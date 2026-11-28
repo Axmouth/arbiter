@@ -29,7 +29,7 @@ files to `dist`.
 | `/jobs` | Job list, with each job's last run |
 | `/jobs/new`, `/jobs/{id}/edit` | Job form: all six runner types, environment variables, retry settings, a live preview of the schedule |
 | `/jobs/{id}` | One job: configuration, next run, recent runs, run now, enable, delete |
-| `/runs` | Run list, filtered by job and time range. Filters are kept in the address |
+| `/runs` | Run list, filtered by job, time range and state, with a count per state. Filters are kept in the address |
 | `/runs/{id}` | One run: live output, structured result and error, configuration at run time |
 | `/workers` | Worker list |
 | `/reference` | API reference, generated from the server's OpenAPI description |
@@ -62,8 +62,6 @@ those.
 
 ## Known gaps
 
-- Runs cannot be filtered or counted by state: the API has no such filter yet. The Overview
-  counts the newest 1,000 runs of the last hour and shows "1,000+" beyond that.
 - The job list finds each job's last run among the newest 500 runs, then asks once per job
   for any job not among them.
 - A database job picks from stored connections, but connections are created in the React

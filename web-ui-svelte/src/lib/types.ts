@@ -21,6 +21,8 @@ export type { ListRunsQuery } from '../../../web-ui/src/backend-types/ListRunsQu
 export type { LogStream } from '../../../web-ui/src/backend-types/LogStream'
 export type { MisfirePolicy } from '../../../web-ui/src/backend-types/MisfirePolicy'
 export type { ResultStatus } from '../../../web-ui/src/backend-types/ResultStatus'
+export type { RunCounts } from '../../../web-ui/src/backend-types/RunCounts'
+export type { RunCountsQuery } from '../../../web-ui/src/backend-types/RunCountsQuery'
 export type { RetryConfig } from '../../../web-ui/src/backend-types/RetryConfig'
 export type { RunnerConfig } from '../../../web-ui/src/backend-types/RunnerConfig'
 export type { SharedDbConfig } from '../../../web-ui/src/backend-types/SharedDbConfig'
