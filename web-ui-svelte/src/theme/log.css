@@ -1,0 +1,90 @@
+/* Log viewer: a fixed-height box with its own scroll, so a long log never stretches the page. */
+
+.logbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px;
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+.logbar .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.log {
+  margin: 0 20px 20px;
+  max-height: 420px;
+  overflow: auto;
+  padding: 8px 0;
+  border-radius: 8px;
+  border: 1px solid var(--hair2);
+  background: var(--well);
+  font: 13px/1.65 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* --nw is the line-number column width, set from the digit count of the last line number. */
+.ll {
+  display: grid;
+  grid-template-columns: var(--nw, 60px) 1fr;
+  padding-right: 14px;
+  white-space: pre;
+}
+
+.log.wrap .ll {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ll .n {
+  padding-right: 14px;
+  text-align: right;
+  color: var(--tx3);
+  user-select: none;
+}
+
+/* Marks the collapsed middle of a long log and offers to reveal it. */
+.lgap {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  min-height: 44px;
+  margin: 6px 0;
+  padding: 6px 14px;
+  border-top: 1px dashed var(--hair2);
+  border-bottom: 1px dashed var(--hair2);
+  background: color-mix(in srgb, var(--pu) 9%, transparent);
+  color: var(--tx2);
+  font: 500 13px/1.2 'Inter Variable', Inter, sans-serif;
+}
+
+.lgap button {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--hair2);
+  background: none;
+  color: var(--tx);
+  font: inherit;
+  cursor: pointer;
+}
+
+.lgap button:hover {
+  border-color: color-mix(in srgb, var(--cy) 55%, transparent);
+}
+
+.lognote {
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--tx2);
+  font: 400 14px/1.4 'Inter Variable', Inter, sans-serif;
+}
