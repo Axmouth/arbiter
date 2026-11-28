@@ -2,6 +2,7 @@
   import Board, { type Camera } from './components/Board.svelte'
   import Header, { type Section } from './components/Header.svelte'
   import { matchRoute, router } from './lib/router.svelte'
+  import ApiDocsPage from './pages/ApiDocsPage.svelte'
   import DashboardPage from './pages/DashboardPage.svelte'
   import JobFormPage from './pages/JobFormPage.svelte'
   import JobPage from './pages/JobPage.svelte'
@@ -91,7 +92,7 @@
     {:else if view.page === 'workers'}
       <WorkersPage />
     {:else if view.page === 'api'}
-      <NotFoundPage />
+      <ApiDocsPage />
     {:else}
       <NotFoundPage />
     {/if}
