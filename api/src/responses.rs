@@ -81,3 +81,14 @@ pub struct HealthCheckResponse {
     pub status: String,
     pub storage_connected: String,
 }
+
+/// What a cron expression means and when it fires next.
+#[derive(Serialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CronPreview {
+    /// The schedule in words. Times in it are UTC, the zone the scheduler works in.
+    pub description: String,
+    /// Upcoming fire times, soonest first.
+    pub next: Vec<chrono::DateTime<chrono::Utc>>,
+}

@@ -22,6 +22,50 @@ impl Store for PgStore {}
 // TODO: misfire policy changed	-> Optional: likely delete queued
 // TODO: env vars changed -> Delete queued runs
 
+/// Builds a `JobRun` from the columns the run queries share.
+///
+/// A snapshot that no longer deserializes (for example after a change to the snapshot
+/// format) is logged and dropped, so the run stays readable without it.
+#[allow(clippy::too_many_arguments)]
+fn job_run_from_columns(
+    id: Uuid,
+    job_id: Uuid,
+    scheduled_for: DateTime<Utc>,
+    state: &str,
+    worker_id: Option<Uuid>,
+    exit_code: Option<i32>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+    config_snapshot: Option<serde_json::Value>,
+    output: Option<String>,
+    error_output: Option<String>,
+) -> Result<JobRun> {
+    let state = state.parse::<JobRunState>().map_err(|e| {
+        tracing::error!("invalid state '{state}' in job_runs for id {id}: {e}");
+        ArbiterError::DatabaseError(format!("invalid state '{state}' for run {id}"))
+    })?;
+
+    let snapshot = config_snapshot.and_then(|value| {
+        serde_json::from_value::<ExecutableConfigSnapshot>(value)
+            .inspect_err(|e| tracing::error!("unreadable config snapshot for run {id}: {e}"))
+            .ok()
+    });
+
+    Ok(JobRun {
+        id,
+        job_id,
+        scheduled_for,
+        state,
+        worker_id,
+        exit_code,
+        started_at,
+        finished_at,
+        snapshot,
+        output: output.filter(|text| !text.is_empty()),
+        error_output: error_output.filter(|text| !text.is_empty()),
+    })
+}
+
 pub trait UnwrapHelper<T> {
     fn expected_value(self, field: impl AsRef<str>) -> Result<T>;
 }
@@ -1223,7 +1267,11 @@ impl ApiStore for PgStore {
         after: Option<DateTime<Utc>>,
         by_job_id: Option<Uuid>,
         by_worker_id: Option<Uuid>,
+        state: Option<JobRunState>,
+        include_output: bool,
     ) -> Result<Vec<JobRun>> {
+        // "output #>> '{}'" reads the JSONB string as plain text. Casting the JSONB value to
+        // text instead would return it JSON-encoded, with quotes and escaped line breaks.
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -1237,13 +1285,14 @@ impl ApiStore for PgStore {
                 finished_at,
                 exit_code,
                 config_snapshot,
-                output,
-                error_output
+                CASE WHEN $7::bool THEN output #>> '{}' END AS output,
+                CASE WHEN $7::bool THEN error_output END AS error_output
             FROM job_runs
             WHERE ($1::timestamptz IS NULL OR scheduled_for < $1)
               AND ($2::timestamptz IS NULL OR scheduled_for > $2)
               AND ($4::uuid IS NULL OR job_id = $4)
               AND ($5::uuid IS NULL OR worker_id = $5)
+              AND ($6::text IS NULL OR state = $6)
             ORDER BY scheduled_for DESC
             LIMIT COALESCE($3::BIGINT, 9223372036854775807)
             "#,
@@ -1252,6 +1301,8 @@ impl ApiStore for PgStore {
             limit.map(i64::from),
             by_job_id,
             by_worker_id,
+            state.map(|s| s.to_string()),
+            include_output,
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1296,12 +1347,144 @@ impl ApiStore for PgStore {
                 started_at: r.started_at,
                 finished_at: r.finished_at,
                 snapshot,
-                output: r.output.map(|v| v.to_string()),
+                output: r.output,
                 error_output: r.error_output,
             });
         }
 
         Ok(out)
+    }
+
+    async fn get_run(
+        &self,
+        run_id: Uuid,
+        output_from: u32,
+        error_output_from: u32,
+    ) -> Result<JobRun> {
+        // substr counts from 1 and in characters, hence the "+ 1".
+        let row = sqlx::query!(
+            r#"
+            SELECT
+                id,
+                job_id,
+                scheduled_for,
+                state,
+                worker_id,
+                started_at,
+                finished_at,
+                exit_code,
+                config_snapshot,
+                substr(output #>> '{}', $2::int + 1) AS output,
+                substr(error_output, $3::int + 1) AS error_output
+            FROM job_runs
+            WHERE id = $1
+            "#,
+            run_id,
+            i32::try_from(output_from).unwrap_or(i32::MAX - 1),
+            i32::try_from(error_output_from).unwrap_or(i32::MAX - 1),
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ArbiterError::NotFound(format!("run {run_id}")))?;
+
+        job_run_from_columns(
+            row.id,
+            row.job_id,
+            row.scheduled_for,
+            &row.state,
+            row.worker_id,
+            row.exit_code,
+            row.started_at,
+            row.finished_at,
+            row.config_snapshot,
+            row.output,
+            row.error_output,
+        )
+    }
+
+    async fn count_runs(
+        &self,
+        after: Option<DateTime<Utc>>,
+        by_job_id: Option<Uuid>,
+    ) -> Result<RunCounts> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT state, COUNT(*) AS "count!"
+            FROM job_runs
+            WHERE ($1::timestamptz IS NULL OR scheduled_for > $1)
+              AND ($2::uuid IS NULL OR job_id = $2)
+            GROUP BY state
+            "#,
+            after,
+            by_job_id,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut counts = RunCounts::default();
+        for row in rows {
+            let count = u32::try_from(row.count).unwrap_or(u32::MAX);
+            match row.state.parse::<JobRunState>() {
+                Ok(JobRunState::Queued) => counts.queued = count,
+                Ok(JobRunState::Running) => counts.running = count,
+                Ok(JobRunState::Succeeded) => counts.succeeded = count,
+                Ok(JobRunState::Failed) => counts.failed = count,
+                Ok(JobRunState::Cancelled) => counts.cancelled = count,
+                Err(_) => tracing::error!("unknown run state '{}' in job_runs", row.state),
+            }
+        }
+
+        Ok(counts)
+    }
+
+    async fn list_last_runs(&self) -> Result<Vec<JobRun>> {
+        // One index lookup per job (job_id, scheduled_for), which stays fast for a job with a
+        // long history. DISTINCT ON over job_runs would walk every run of every job.
+        let rows = sqlx::query!(
+            r#"
+            SELECT
+                r.id AS "id!",
+                r.job_id AS "job_id!",
+                r.scheduled_for AS "scheduled_for!",
+                r.state AS "state!",
+                r.worker_id AS "worker_id?",
+                r.started_at AS "started_at?",
+                r.finished_at AS "finished_at?",
+                r.exit_code AS "exit_code?",
+                r.config_snapshot AS "config_snapshot?"
+            FROM jobs j
+            CROSS JOIN LATERAL (
+                SELECT id, job_id, scheduled_for, state, worker_id,
+                       started_at, finished_at, exit_code, config_snapshot
+                FROM job_runs
+                WHERE job_id = j.id
+                  AND scheduled_for <= now()
+                ORDER BY scheduled_for DESC
+                LIMIT 1
+            ) r
+            WHERE j.deleted_at IS NULL
+            "#
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                job_run_from_columns(
+                    row.id,
+                    row.job_id,
+                    row.scheduled_for,
+                    &row.state,
+                    row.worker_id,
+                    row.exit_code,
+                    row.started_at,
+                    row.finished_at,
+                    row.config_snapshot,
+                    None,
+                    None,
+                )
+            })
+            .collect()
     }
 
     async fn set_job_enabled(&self, job_id: Uuid, enabled: bool) -> Result<()> {

@@ -381,6 +381,18 @@ pub struct WorkerRecord {
     pub version: String,
 }
 
+/// Number of runs in each state, for a set of runs chosen by the caller.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunCounts {
+    pub queued: u32,
+    pub running: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -506,6 +518,9 @@ pub trait ApiStore {
 
     async fn list_jobs(&self) -> Result<Vec<JobSpec>>;
 
+    /// Lists runs, newest scheduled time first. With `include_output` false the two output
+    /// fields are left empty, which keeps list responses small.
+    #[allow(clippy::too_many_arguments)]
     async fn list_recent_runs(
         &self,
         limit: Option<u32>,
@@ -513,7 +528,29 @@ pub trait ApiStore {
         after: Option<DateTime<Utc>>,
         by_job_id: Option<Uuid>,
         by_worker_id: Option<Uuid>,
+        state: Option<JobRunState>,
+        include_output: bool,
     ) -> Result<Vec<JobRun>>;
+
+    /// Fetches one run. The output fields hold only the text after the given offsets, counted
+    /// in characters, so a caller following a run in progress can ask for just the new part.
+    async fn get_run(
+        &self,
+        run_id: Uuid,
+        output_from: u32,
+        error_output_from: u32,
+    ) -> Result<JobRun>;
+
+    /// Counts runs per state, with the same `after` and job filters as `list_recent_runs`.
+    async fn count_runs(
+        &self,
+        after: Option<DateTime<Utc>>,
+        by_job_id: Option<Uuid>,
+    ) -> Result<RunCounts>;
+
+    /// The most recent run of every job that has one, without output. Runs scheduled for a
+    /// future time are not considered.
+    async fn list_last_runs(&self) -> Result<Vec<JobRun>>;
 
     async fn set_job_enabled(&self, job_id: Uuid, enabled: bool) -> Result<()>;
 

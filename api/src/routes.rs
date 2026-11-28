@@ -4,15 +4,18 @@ use crate::extractors::ValidatedQuery;
 use crate::queries::*;
 use crate::requests::*;
 use crate::responses::ApiResponse;
+use crate::responses::CronPreview;
 use crate::responses::HealthCheckResponse;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::Duration;
+use chrono::Timelike;
 use chrono::Utc;
 use arbiter_core::ArbiterError;
 use arbiter_core::MisfirePolicy;
+use arbiter_core::RunCounts;
 use arbiter_core::WorkerRecord;
 use arbiter_core::{JobRun, JobSpec};
 use std::str::FromStr;
@@ -94,12 +97,7 @@ pub async fn list_jobs(
 #[utoipa::path(
     get,
     path = "/runs",
-    params(
-        ("before" = Option<DateTime<Utc>>, Query, description = "Fetch runs before this timestamp"),
-        ("after" = Option<DateTime<Utc>>, Query, description = "Fetch runs after this timestamp"),
-        ("by_job_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs related to this job"),
-        ("by_worker_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs that run on this worker"),
-    ),
+    params(ListRunsQuery),
     responses(
         (status = 200, body = ApiResponse<Vec<JobRun>>)
     )
@@ -117,6 +115,8 @@ pub async fn list_runs(
             params.after,
             params.by_job_id,
             params.by_worker_id,
+            params.state,
+            params.include_output.unwrap_or(true),
         )
         .await
     {
@@ -127,6 +127,140 @@ pub async fn list_runs(
             e.to_string(),
         )),
     }
+}
+
+/// Number of runs in each state, for the runs matching the filters.
+#[utoipa::path(
+    get,
+    path = "/runs/counts",
+    params(RunCountsQuery),
+    responses(
+        (status = 200, body = ApiResponse<RunCounts>)
+    )
+)]
+#[axum::debug_handler]
+pub async fn count_runs(
+    State(state): State<AppState>,
+    ValidatedQuery(params): ValidatedQuery<RunCountsQuery>,
+) -> Result<ApiResponse<RunCounts>, StatusCode> {
+    match state.store.count_runs(params.after, params.by_job_id).await {
+        Ok(counts) => Ok(ApiResponse::ok(counts, StatusCode::OK)),
+        Err(e) => Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        )),
+    }
+}
+
+/// One run. While the run is in progress its output grows; `outputFrom` and
+/// `errorOutputFrom` let a client fetch only the part it does not have yet.
+#[utoipa::path(
+    get,
+    path = "/runs/{id}",
+    params(
+        ("id" = Uuid, Path, description = "Run id"),
+        GetRunQuery,
+    ),
+    responses(
+        (status = 200, body = ApiResponse<JobRun>),
+        (status = 404, description = "Run not found")
+    )
+)]
+#[axum::debug_handler]
+pub async fn get_run(
+    State(state): State<AppState>,
+    ValidatedPath(run_id): ValidatedPath<Uuid>,
+    ValidatedQuery(params): ValidatedQuery<GetRunQuery>,
+) -> Result<ApiResponse<JobRun>, StatusCode> {
+    match state
+        .store
+        .get_run(
+            run_id,
+            params.output_from.unwrap_or(0),
+            params.error_output_from.unwrap_or(0),
+        )
+        .await
+    {
+        Ok(run) => Ok(ApiResponse::ok(run, StatusCode::OK)),
+        Err(ArbiterError::NotFound(_)) => Ok(ApiResponse::error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("run {} not found", run_id),
+        )),
+        Err(e) => Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        )),
+    }
+}
+
+/// The most recent run of each job, without output. Jobs that never ran are absent.
+#[utoipa::path(
+    get,
+    path = "/jobs/last-runs",
+    responses(
+        (status = 200, body = ApiResponse<Vec<JobRun>>)
+    )
+)]
+#[axum::debug_handler]
+pub async fn list_last_runs(
+    State(state): State<AppState>,
+) -> Result<ApiResponse<Vec<JobRun>>, StatusCode> {
+    match state.store.list_last_runs().await {
+        Ok(runs) => Ok(ApiResponse::ok(runs, StatusCode::OK)),
+        Err(e) => Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        )),
+    }
+}
+
+/// Describes a cron expression and lists its next fire times, so a form can show what a
+/// schedule means before it is saved. Uses the same parser as the scheduler.
+#[utoipa::path(
+    get,
+    path = "/cron/preview",
+    params(CronPreviewQuery),
+    responses(
+        (status = 200, body = ApiResponse<CronPreview>),
+        (status = 400, description = "Invalid cron expression")
+    )
+)]
+#[axum::debug_handler]
+pub async fn cron_preview(
+    ValidatedQuery(params): ValidatedQuery<CronPreviewQuery>,
+) -> Result<ApiResponse<CronPreview>, StatusCode> {
+    const DEFAULT_COUNT: u32 = 5;
+    const MAX_COUNT: u32 = 20;
+
+    let cron = match croner::Cron::from_str(params.expr.trim()) {
+        Ok(cron) => cron,
+        Err(e) => {
+            return Ok(ApiResponse::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_cron",
+                format!("{}", e),
+            ));
+        }
+    };
+
+    let count = params.count.unwrap_or(DEFAULT_COUNT).min(MAX_COUNT) as usize;
+    // Start from a whole second: the iterator carries the start's sub-second part into every
+    // result, and the scheduler plans runs on whole seconds.
+    let now = Utc::now();
+    let start = now.with_nanosecond(0).unwrap_or(now);
+    let next = cron.iter_after(start).take(count).collect();
+
+    Ok(ApiResponse::ok(
+        CronPreview {
+            description: cron.describe(),
+            next,
+        },
+        StatusCode::OK,
+    ))
 }
 
 #[utoipa::path(
