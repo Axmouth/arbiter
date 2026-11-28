@@ -8,6 +8,8 @@
   import JobsPage from './pages/JobsPage.svelte'
   import LoginPage from './pages/LoginPage.svelte'
   import NotFoundPage from './pages/NotFoundPage.svelte'
+  import RunPage from './pages/RunPage.svelte'
+  import RunsPage from './pages/RunsPage.svelte'
   import WorkersPage from './pages/WorkersPage.svelte'
 
   type View =
@@ -83,9 +85,9 @@
     {:else if view.page === 'job-edit'}
       {#key view.id}<JobFormPage id={view.id} />{/key}
     {:else if view.page === 'runs'}
-      <NotFoundPage />
+      <RunsPage />
     {:else if view.page === 'run'}
-      <NotFoundPage />
+      {#key view.id}<RunPage id={view.id} />{/key}
     {:else if view.page === 'workers'}
       <WorkersPage />
     {:else if view.page === 'api'}
