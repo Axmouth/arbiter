@@ -52,7 +52,9 @@
     for (const run of runs) byState[run.state]++
     return byState
   })
-  const totalRuns = $derived(runs.length)
+  // The headline counts runs that have come due. The scheduler queues runs a little ahead of
+  // time, and those are not runs of the last hour yet; they show under "queued".
+  const totalRuns = $derived(runs.filter((run) => Date.parse(run.scheduledFor) <= at).length)
   const totalCapped = $derived(runs.length >= RUN_LIMIT)
   const at = $derived(activity.data?.at ?? Date.now())
   // The scheduler queues runs a little ahead of time. Those appear in the chart, right of
@@ -133,7 +135,8 @@
     <span class="chip">
       <span class="st"><i class="nd ok"></i>{counts?.succeeded ?? 0} ok</span>
       <span class="st"><i class="nd bad"></i>{counts?.failed ?? 0} failed</span>
-      <span class="st"><i class="nd run"></i>{(counts?.running ?? 0) + (counts?.queued ?? 0)} in progress</span>
+      <span class="st"><i class="nd run"></i>{counts?.running ?? 0} running</span>
+      <span class="st"><i class="nd q"></i>{counts?.queued ?? 0} queued</span>
     </span>
     <span class="wire" style="left: 50%" aria-hidden="true"></span>
   </a>
