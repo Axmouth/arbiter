@@ -3,7 +3,7 @@
   import Header, { type Section } from './components/Header.svelte'
   import { matchRoute, router } from './lib/router.svelte'
   import ApiDocsPage from './pages/ApiDocsPage.svelte'
-  import DashboardPage from './pages/DashboardPage.svelte'
+  import OverviewPage from './pages/OverviewPage.svelte'
   import JobFormPage from './pages/JobFormPage.svelte'
   import JobPage from './pages/JobPage.svelte'
   import JobsPage from './pages/JobsPage.svelte'
@@ -14,7 +14,7 @@
   import WorkersPage from './pages/WorkersPage.svelte'
 
   type View =
-    | { page: 'dashboard' | 'jobs' | 'job-new' | 'runs' | 'workers' | 'api' | 'login' | 'not-found' }
+    | { page: 'overview' | 'jobs' | 'job-new' | 'runs' | 'workers' | 'api' | 'login' | 'not-found' }
     | { page: 'job' | 'job-edit' | 'run'; id: string }
 
   // Fixed paths are checked before patterns, so "/jobs/new" is not read as a job id.
@@ -22,7 +22,7 @@
     const path = router.path.replace(/\/+$/, '') || '/'
     switch (path) {
       case '/':
-        return { page: 'dashboard' }
+        return { page: 'overview' }
       case '/jobs':
         return { page: 'jobs' }
       case '/jobs/new':
@@ -46,7 +46,7 @@
   })
 
   const sections: Record<View['page'], Section | null> = {
-    dashboard: 'dash',
+    overview: 'overview',
     jobs: 'jobs',
     'job-new': 'jobs',
     job: 'jobs',
@@ -62,7 +62,7 @@
 
   // Each area looks at its own part of the board. Pages that are mostly tables and text use
   // the calm board, so it does not compete with the content.
-  const cameras: Record<Section, Camera> = { dash: 'dash', jobs: 'jobs', runs: 'runs', workers: 'workers', api: 'jobs' }
+  const cameras: Record<Section, Camera> = { overview: 'overview', jobs: 'jobs', runs: 'runs', workers: 'workers', api: 'jobs' }
   const camera = $derived<Camera>(section ? cameras[section] : 'login')
   const calm = $derived(section === 'jobs' || section === 'runs' || section === 'api')
 </script>
@@ -73,10 +73,10 @@
   <LoginPage />
 {:else}
   <Header {section} />
-  <div class="band" class:tall={view.page === 'dashboard'} aria-hidden="true"></div>
+  <div class="band" class:tall={view.page === 'overview'} aria-hidden="true"></div>
   <main class="wrap">
-    {#if view.page === 'dashboard'}
-      <DashboardPage />
+    {#if view.page === 'overview'}
+      <OverviewPage />
     {:else if view.page === 'jobs'}
       <JobsPage />
     {:else if view.page === 'job-new'}

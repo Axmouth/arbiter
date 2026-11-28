@@ -6,9 +6,9 @@
   import { formatClock, formatDuration, formatSpan, isOnline, plural, runDurationMs } from '../lib/format'
   import { jobName, refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
-  import '../theme/dashboard.css'
+  import '../theme/overview.css'
 
-  const WINDOW_MS = 60 * 60_000 // the dashboard looks at the last hour of runs
+  const WINDOW_MS = 60 * 60_000 // the overview looks at the last hour of runs
   const CHART_RUN_LIMIT = 1000
   const RECENT_ROWS = 6
   const NAMED_CHART_ROWS = 3 // busiest jobs get their own chart row; the rest share one
@@ -99,7 +99,7 @@
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
 {/snippet}
 
-<h1 class="sr">Dashboard</h1>
+<h1 class="sr">Overview</h1>
 
 <div class="stats">
   <a class="fg stat" href="/jobs">
@@ -196,7 +196,7 @@
     <div class="gh"><h2>Recent runs</h2><a class="more" href="/runs">All runs</a></div>
     {#if recentRuns.length > 0}
       <div class="scroll">
-        <div class="t-dashruns" role="table" aria-label="Recent runs">
+        <div class="t-recentruns" role="table" aria-label="Recent runs">
           <div class="tr head" role="row">
             <span role="columnheader">Job</span>
             <span role="columnheader">State</span>

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Section = 'dash' | 'jobs' | 'runs' | 'workers' | 'api'
+  export type Section = 'overview' | 'jobs' | 'runs' | 'workers' | 'api'
 </script>
 
 <script lang="ts">
@@ -15,7 +15,7 @@
   let user = $state<User | null>(null)
 
   const links: { section: Section; href: string; label: string }[] = [
-    { section: 'dash', href: '/', label: 'Dashboard' },
+    { section: 'overview', href: '/', label: 'Overview' },
     { section: 'jobs', href: '/jobs', label: 'Jobs' },
     { section: 'runs', href: '/runs', label: 'Runs' },
     { section: 'workers', href: '/workers', label: 'Workers' },

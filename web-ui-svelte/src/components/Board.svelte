@@ -1,11 +1,11 @@
 <script lang="ts" module>
-  export type Camera = 'dash' | 'jobs' | 'runs' | 'workers' | 'login'
+  export type Camera = 'overview' | 'jobs' | 'runs' | 'workers' | 'login'
 </script>
 
 <script lang="ts">
   import '../theme/board.css'
 
-  let { calm = false, camera = 'dash' }: { calm?: boolean; camera?: Camera } = $props()
+  let { calm = false, camera = 'overview' }: { calm?: boolean; camera?: Camera } = $props()
 </script>
 
 <!--

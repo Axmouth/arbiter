@@ -30,7 +30,7 @@ files to `dist`.
 
 | Address | Page |
 | --- | --- |
-| `/` | Dashboard: counts, run activity for the last hour, recent runs, workers |
+| `/` | Overview: counts, run activity for the last hour, recent runs, workers |
 | `/jobs` | Job list |
 | `/jobs/new`, `/jobs/{id}/edit` | Job form, with a live preview of the schedule |
 | `/jobs/{id}` | One job: configuration, next run, recent runs, run now, enable, delete |

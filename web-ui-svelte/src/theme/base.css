@@ -37,7 +37,7 @@ a {
   min-height: 56px;
 }
 
-/* The dashboard leaves more of the board visible above its first row. */
+/* The overview leaves more of the board visible above its first row. */
 .band.tall {
   min-height: 120px;
 }
@@ -473,11 +473,11 @@ a.tr:hover {
   grid-template-columns: 128px 150px 110px 96px minmax(110px, 1fr) 56px;
 }
 
-.t-dashruns {
+.t-recentruns {
   min-width: 780px;
 }
 
-.t-dashruns .tr {
+.t-recentruns .tr {
   grid-template-columns: minmax(210px, 2.2fr) 128px 150px 88px minmax(110px, 1fr) 48px;
 }
 
