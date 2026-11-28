@@ -1,0 +1,547 @@
+/* Shared parts: page frame, panels, buttons, status marks, and the small text helpers.
+   Parts that belong to one component (header, board, log viewer) have their own files. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--ground-base);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--tx);
+  font: 400 15px/1.45 'Inter Variable', Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background: var(--ground) no-repeat var(--ground-base);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cy);
+  outline-offset: 2px;
+}
+
+/* Page frame. Content sits above the fixed background board. */
+.band {
+  position: relative;
+  z-index: 1;
+  min-height: 56px;
+}
+
+/* The dashboard leaves more of the board visible above its first row. */
+.band.tall {
+  min-height: 120px;
+}
+
+.wrap {
+  position: relative;
+  z-index: 1;
+  max-width: 1288px;
+  margin: 0 auto;
+  padding: 0 24px 96px;
+}
+
+/* Frosted panel. All text and controls sit on one of these, never directly on the board. */
+.fg {
+  position: relative;
+  display: block;
+  border-radius: 8px;
+  border: 1px solid var(--panel-border);
+  /* Two diagonal rays of light across the glass.
+     They are drawn in a fixed-size layer with pixel stops, pinned to the panel's top edge, so
+     a panel that grows or shrinks in height (a table gaining rows) keeps its rays in place.
+     The layer's horizontal position is a percentage, which depends on the panel's width, so
+     panels of different widths catch the rays at different points instead of all matching.
+     With these numbers the wide ray meets the top edge about 80px in on a 400px panel and
+     about 300px in on a full-width one. */
+  background:
+    linear-gradient(
+        118deg,
+        transparent 0 863px,
+        var(--sheen) 863px 919px,
+        transparent 919px 949px,
+        var(--sheen) 949px 967px,
+        transparent 967px
+      )
+      left 25% top 0 / 4000px 4000px no-repeat,
+    var(--panel-fill);
+  -webkit-backdrop-filter: blur(6px) saturate(150%);
+  backdrop-filter: blur(6px) saturate(150%);
+  box-shadow: var(--panel-shadow);
+}
+
+.fg::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--panel-inner);
+  pointer-events: none;
+}
+
+.panel {
+  margin-top: 32px;
+}
+
+.gh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  min-height: 52px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.gh h2 {
+  margin: 0;
+  font: 600 16px/1.2 'Space Grotesk Variable', 'Space Grotesk', sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.pbody {
+  padding: 20px;
+}
+
+/* Page header inside a panel */
+.pagehd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.pagehd h1 {
+  margin: 0;
+  font: 600 24px/1.2 'Space Grotesk Variable', 'Space Grotesk', sans-serif;
+}
+
+.pagehd .sub {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+.titleline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  margin-left: -4px;
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+.crumb:hover {
+  color: var(--cy);
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--btn-bg);
+  box-shadow: var(--btn-shadow);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--tx);
+  font: 500 14px/1 'Inter Variable', Inter, sans-serif;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: color-mix(in srgb, var(--cy) 55%, transparent);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn.solid {
+  background: var(--solid-bg);
+  border-color: var(--solid-border);
+  color: var(--solid-tx);
+  font-weight: 600;
+  box-shadow: var(--solid-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.btn.danger {
+  border-color: color-mix(in srgb, var(--bad) 60%, transparent);
+  color: var(--danger-tx);
+}
+
+.btn.small {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* Status marks. Shape differs per state as well as color, so state never rests on color alone. */
+.st {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nd {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.nd.ok {
+  background: var(--cy);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cy) 22%, transparent);
+}
+
+.nd.run {
+  border: 2px solid var(--pu);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pu) 24%, transparent);
+}
+
+.nd.run::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1px solid var(--pu);
+  animation: nd-ping 1.8s ease-out infinite;
+}
+
+.nd.q {
+  border: 2px solid var(--tx3);
+}
+
+.nd.bad {
+  width: 9px;
+  height: 9px;
+  background: var(--bad);
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.nd.off {
+  border: 2px dashed var(--tx3);
+}
+
+@keyframes nd-ping {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nd.run::after {
+    animation: none;
+  }
+}
+
+/* Text helpers */
+.m {
+  font-family: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 13px;
+}
+
+.dim {
+  color: var(--tx2);
+}
+
+.tag {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--hair2);
+  font: 500 12px/1.3 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--tx2);
+}
+
+/* Key facts in a row, and label/value lists */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 18px 24px;
+  margin: 0;
+  padding: 20px;
+}
+
+.facts dt {
+  font: 500 12px/1 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tx2);
+}
+
+.facts dd {
+  margin: 8px 0 0;
+  font-size: 16px;
+}
+
+.dl {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 16px;
+  margin: 0;
+}
+
+.dl dt {
+  padding-top: 2px;
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+.dl dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.code {
+  display: block;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--hair2);
+  background: var(--well);
+  font: 13px/1.55 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Tabs */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--tx2);
+  font: 500 14px/1 'Inter Variable', Inter, sans-serif;
+  cursor: pointer;
+}
+
+.tab.sel {
+  color: var(--tx);
+  border-bottom-color: var(--cy);
+}
+
+/* Data rows. The column layout comes from a t-<name> class on the wrapper. */
+.scroll {
+  overflow-x: auto;
+}
+
+.tr {
+  display: grid;
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 6px 20px;
+  border-top: 1px solid var(--hair);
+}
+
+.tr.head {
+  min-height: 42px;
+  border-top: 0;
+  font: 500 12px/1 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tx2);
+}
+
+a.tr:hover {
+  background: var(--hair);
+}
+
+.tr.dis {
+  color: var(--tx3);
+}
+
+.tr.dis b {
+  color: var(--tx2);
+}
+
+.t-jobs {
+  min-width: 1060px;
+}
+
+.t-jobs .tr {
+  grid-template-columns: minmax(200px, 2fr) minmax(170px, 1.4fr) 92px 100px 124px minmax(140px, 1fr) 104px;
+}
+
+.t-runs {
+  min-width: 980px;
+}
+
+.t-runs .tr {
+  grid-template-columns: minmax(200px, 2fr) 128px 150px 110px 96px minmax(110px, 1fr) 56px;
+}
+
+.t-workers {
+  min-width: 900px;
+}
+
+.t-workers .tr {
+  grid-template-columns: minmax(150px, 1.4fr) minmax(150px, 1.4fr) 120px 150px 90px 100px 90px;
+}
+
+.t-jobruns {
+  min-width: 680px;
+}
+
+.t-jobruns .tr {
+  grid-template-columns: 128px 150px 110px 96px minmax(110px, 1fr) 56px;
+}
+
+.t-dashruns {
+  min-width: 780px;
+}
+
+.t-dashruns .tr {
+  grid-template-columns: minmax(210px, 2.2fr) 128px 150px 88px minmax(110px, 1fr) 48px;
+}
+
+.tfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hair);
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+/* One line, cut short with an ellipsis. For names of unknown length, such as a worker's
+   display name; the full text goes in the element's title. */
+.clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Two stacked lines in one table cell: a main value and a note under it */
+.jc {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.jc .note {
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+/* Side-by-side panels that wrap to one column on narrow screens */
+.cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  margin-top: 32px;
+}
+
+.more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+.more:hover {
+  color: var(--cy);
+}
+
+/* For text that only assistive technology should read */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Empty and message states */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 64px 24px 80px;
+}
+
+.empty h2 {
+  margin: 10px 0 0;
+  font: 600 22px/1.2 'Space Grotesk Variable', 'Space Grotesk', sans-serif;
+}
+
+.empty p {
+  max-width: 440px;
+  margin: 0;
+  color: var(--tx2);
+}
+
+.notice {
+  margin: 0;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hair);
+  font-size: 14px;
+  color: var(--err-tx);
+}

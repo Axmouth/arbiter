@@ -1,0 +1,239 @@
+/* Background board: a fixed, decorative isometric circuit drawing behind every page.
+   It never carries data. Colors come from tokens.css (see the note there on svg <use>). */
+
+.scn {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 1700px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.scn svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+/* Slow drift tied to page scroll, where the browser supports scroll-driven animation. */
+@keyframes board-drift {
+  to {
+    transform: translateY(-300px);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .scn {
+    animation: board-drift linear both;
+    animation-timeline: scroll(root);
+  }
+}
+
+/* Darkens the left and right edges so panels near the sides keep their contrast. */
+.shade {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(90deg, var(--shade) 0, transparent 16%, transparent 84%, var(--shade) 100%);
+}
+
+/* Calm variant for table-heavy pages: dimmer, with no moving parts.
+   Beam settings are custom properties because the beams live inside reused drawings. */
+.scn.calm {
+  opacity: 0.62;
+  --beam-op: 0.32;
+  --beam-anim: none;
+}
+
+.scn.calm .pl {
+  display: none;
+}
+
+.scn.calm .core {
+  animation: none;
+}
+
+/* Each page looks at a different part of the board. */
+.scn.cam-jobs svg {
+  transform: translate(-320px, -380px);
+}
+
+.scn.cam-runs svg {
+  transform: translate(260px, -640px);
+}
+
+.scn.cam-workers svg {
+  transform: translate(-140px, -60px);
+}
+
+.scn.cam-login svg {
+  transform: translate(170px, 190px);
+}
+
+/* Wires */
+.k1 { stroke: var(--k1); }
+.k2 { stroke: var(--k2); }
+.k3 { stroke: var(--k3); }
+.k4 { stroke: var(--k4); }
+.k5 { stroke: var(--k5); }
+.k6 { stroke: var(--k6); }
+.k7 { stroke: var(--k7); }
+.k8 { stroke: var(--k8); }
+
+.bus {
+  stroke-width: 3.8;
+}
+
+.w {
+  stroke-width: 3.2;
+  stroke-linejoin: round;
+}
+
+.gr {
+  stroke: var(--grid);
+}
+
+.pad {
+  fill: var(--padf);
+  stroke: var(--pads);
+  stroke-width: 1.5;
+}
+
+.jt {
+  fill: var(--jt);
+}
+
+/* Pulses travelling along the main buses */
+.pl {
+  fill: none;
+  stroke: var(--pulse);
+  stroke-width: 4.4;
+  stroke-linecap: round;
+  stroke-dasharray: 1.6 98.4;
+  animation: board-flow 4.5s linear infinite;
+}
+
+.pl.d2 {
+  animation-delay: -1.2s;
+}
+
+.pl.d3 {
+  animation-duration: 6s;
+  animation-delay: -3s;
+}
+
+/* Module and chip faces */
+.mL { fill: var(--mL); }
+.mR { fill: var(--mR); }
+.mF { fill: var(--mF); }
+.wA { fill: var(--wA); }
+.wB { fill: var(--wB); }
+
+.mT {
+  fill: var(--mT);
+  stroke: var(--mTs);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.mT2 {
+  fill: var(--mT2);
+  stroke: var(--mT2s);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.mE {
+  fill: var(--mE);
+  stroke: var(--mEs);
+  stroke-width: 1.2;
+}
+
+.ld {
+  fill: none;
+  stroke: var(--ld);
+  stroke-width: 2;
+  stroke-opacity: 0.75;
+  stroke-linecap: round;
+}
+
+.pin {
+  fill: var(--padf);
+  stroke: var(--pads);
+  stroke-width: 1.2;
+}
+
+/* Light beams above modules, and the cube above the central chip */
+.bL { fill: url(#board-beam); }
+.bR { fill: url(#board-beam); opacity: 0.62; }
+
+.bEdge {
+  fill: none;
+  stroke: url(#board-beamline);
+  stroke-width: 1.5;
+}
+
+.bm {
+  opacity: var(--beam-op, 1);
+  animation: board-beam 3.4s ease-in-out infinite;
+  animation-name: var(--beam-anim, board-beam);
+}
+
+.cL { fill: url(#board-cube); }
+.cR { fill: url(#board-cube); opacity: 0.7; }
+.cT { fill: #dccbff; fill-opacity: 0.5; }
+
+.cE {
+  fill: none;
+  stroke: var(--cE);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.cB {
+  fill: none;
+  stroke: var(--cE);
+  stroke-width: 1;
+  stroke-opacity: 0.35;
+}
+
+.core {
+  fill: var(--core-fill);
+  stroke: var(--core-stroke);
+  stroke-width: 1.4;
+  animation: board-beam 2.2s ease-in-out infinite;
+}
+
+@keyframes board-flow {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes board-beam {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scn,
+  .pl,
+  .bm,
+  .core {
+    animation: none;
+  }
+}

@@ -1,0 +1,167 @@
+/* App header: brand, main navigation, theme switch, and session controls. */
+
+.bar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 28px;
+  min-height: 64px;
+  padding: 8px 32px;
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--edge);
+  box-shadow: var(--bar-shadow);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
+}
+
+.bar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 28px;
+}
+
+.bar-group.end {
+  gap: 10px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 19px/1 'Space Grotesk Variable', 'Space Grotesk', sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--tx2);
+  font-weight: 500;
+}
+
+.nav a:hover {
+  color: var(--cy);
+}
+
+/* Current page: bolder text plus a soft light streak with a small pad under it,
+   so the marker does not rest on color alone. */
+.nav a.current {
+  color: var(--mark-tx);
+  font-weight: 600;
+}
+
+.nav a.current::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: -10px;
+  height: 2px;
+  border-radius: 2px;
+  pointer-events: none;
+  background: var(--mark-line);
+  filter: var(--mark-glow);
+}
+
+.nav a.current::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  width: 16px;
+  height: 8px;
+  margin-left: -8px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: #f6fffd;
+  border: 1.5px solid var(--cy);
+  box-shadow: 0 0 8px 1px rgba(111, 245, 233, 0.8);
+}
+
+/* The right-hand group is kept quiet: a small icon and plain text, so the navigation on
+   the left stays the strongest thing in the bar. */
+
+/* Icon button, used by the theme switch. The icon is small; the button around it is larger
+   so it stays easy to hit. */
+.ib {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--tx3);
+  cursor: pointer;
+}
+
+.ib:hover {
+  color: var(--tx);
+  box-shadow: inset 0 0 0 1px var(--hair2);
+}
+
+.who {
+  font-size: 14px;
+  color: var(--tx);
+}
+
+.who .role {
+  margin-left: 4px;
+  font-size: 13px;
+  color: var(--tx3);
+}
+
+.bar .sep {
+  width: 1px;
+  height: 16px;
+  background: var(--hair2);
+}
+
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--tx2);
+  font: 400 14px/1 'Inter Variable', Inter, sans-serif;
+  cursor: pointer;
+}
+
+.quiet:hover {
+  color: var(--tx);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* On wide screens the header stays at the top while the page scrolls, so navigation is
+   always at hand on long pages (run lists, logs, the API reference). On narrow screens the
+   header wraps onto several rows; pinning that much height would crowd out the content, so
+   it scrolls away there. --sticky-top tells anchored content how much room to leave. */
+@media (min-width: 1000px) {
+  .bar {
+    position: sticky;
+    top: 0;
+  }
+
+  :root {
+    --sticky-top: 64px;
+  }
+}
