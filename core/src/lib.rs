@@ -312,7 +312,11 @@ impl fmt::Display for MisfirePolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MisfirePolicy::Skip => write!(f, "skip"),
-            MisfirePolicy::RunIfLateWithin(dur) => write!(f, "run_if_late_within({})", dur),
+            // Whole seconds, to match what from_str parses. chrono's own Display for a
+            // duration is ISO 8601 ("PT600S"), which from_str would reject.
+            MisfirePolicy::RunIfLateWithin(dur) => {
+                write!(f, "run_if_late_within({})", dur.num_seconds())
+            }
             MisfirePolicy::RunImmediately => write!(f, "run_immediately"),
             MisfirePolicy::Coalesce => write!(f, "coalesce"),
             MisfirePolicy::RunAll => write!(f, "run_all"),
