@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <!-- The Arbiter mark. The center dot follows the browser's color scheme so it stays
+       visible on both light and dark tab bars. -->
+  <style>
+    .dot { fill: #17132f; }
+    @media (prefers-color-scheme: dark) { .dot { fill: #f1ecff; } }
+  </style>
+  <path stroke="#8f63f5" stroke-width="2" stroke-linejoin="round" d="M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z"/>
+  <path stroke="#2fb9c9" stroke-width="2" stroke-linecap="round" d="M16 16V7M16 16l7.8 4.5M16 16l-7.8 4.5"/>
+  <circle class="dot" cx="16" cy="16" r="3.2"/>
+</svg>

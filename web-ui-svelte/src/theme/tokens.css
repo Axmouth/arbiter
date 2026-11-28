@@ -1,0 +1,173 @@
+/* Design tokens. Every color in the interface comes from here, so a theme is one block of values.
+   The theme is chosen by the data-theme attribute on <html>, set in index.html before first paint.
+
+   The board colors are tokens as well, for a specific reason: the background board repeats one
+   drawing through svg <use>, and those copies do not match selectors that reach outside the
+   drawing (for example "[data-theme=light] .mL"). They do inherit custom properties. */
+
+:root {
+  color-scheme: dark;
+
+  /* Text and accents */
+  --tx: #f1ecff;
+  --tx2: #bdb7dd;
+  --tx3: #9690b8;
+  --cy: #6ff5e9;
+  --pu: #a67cff;
+  --bad: #ff7d93;
+
+  /* Lines and depth */
+  --edge: rgba(255, 255, 255, 0.18);
+  --hi: rgba(255, 255, 255, 0.34);
+  --sheen: rgba(255, 255, 255, 0.035);
+  --shadow: rgba(0, 0, 0, 0.75);
+  --hair: rgba(255, 255, 255, 0.09);
+  --hair2: rgba(255, 255, 255, 0.18);
+
+  /* Surfaces */
+  --ground: radial-gradient(ellipse 80% 700px at 68% 260px, #2a1356 0, #190c38 50%, #0e0720 100%);
+  --ground-base: #0e0720;
+  --shade: rgba(14, 7, 32, 0.7);
+  --bar-bg: rgba(14, 8, 34, 0.72);
+  --bar-shadow: inset 0 1px 0 var(--hi), 0 12px 30px -18px var(--shadow);
+  --panel-fill: linear-gradient(180deg, rgba(30, 20, 64, 0.74), rgba(16, 10, 38, 0.8));
+  --panel-border: var(--edge);
+  --panel-inner: rgba(255, 255, 255, 0.06);
+  --panel-shadow:
+    inset 0 1px 0 var(--hi), inset 0 -1px 0 color-mix(in srgb, var(--cy) 50%, transparent),
+    0 0 0 1px rgba(0, 0, 0, 0.55), 0 26px 44px -20px var(--shadow);
+  --well: rgba(6, 3, 16, 0.7);
+  --err-tx: #ffd3da;
+  --field-bg: rgba(8, 5, 20, 0.62);
+  --menu-bg: linear-gradient(180deg, rgba(36, 24, 76, 0.98), rgba(18, 11, 42, 0.98));
+  --menu-shadow: inset 0 -1px 0 color-mix(in srgb, var(--cy) 45%, transparent), 0 24px 40px -14px #000;
+  --scrim: rgba(6, 3, 16, 0.62);
+  --dialog-bg: linear-gradient(180deg, rgba(36, 24, 76, 0.98), rgba(18, 11, 42, 0.98));
+
+  /* Buttons */
+  --btn-bg: rgba(20, 12, 46, 0.72);
+  --btn-shadow: inset 0 1px 0 var(--hi), 0 0 0 1px rgba(0, 0, 0, 0.5);
+  --solid-bg: var(--cy);
+  --solid-border: #c9fff8;
+  --solid-tx: #06131a;
+  --solid-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 0 0 1px rgba(0, 0, 0, 0.5),
+    0 10px 24px -10px var(--cy);
+  --danger-tx: #ffc7d0;
+
+  /* Current-page marker in the header */
+  --mark-tx: #ffffff;
+  --mark-line: linear-gradient(90deg, transparent, var(--cy) 30%, #eafffb 50%, var(--cy) 70%, transparent);
+  --mark-glow: drop-shadow(0 0 3px rgba(111, 245, 233, 0.9)) drop-shadow(0 -1px 9px rgba(111, 245, 233, 0.65));
+
+  /* Background board */
+  --k1: #6ff5e9;
+  --k2: #52d9f5;
+  --k3: #4ab8ff;
+  --k4: #5a96ff;
+  --k5: #7a7dff;
+  --k6: #9469ff;
+  --k7: #a85cff;
+  --k8: #c070ff;
+  --grid: #7355e0;
+  --padf: #f3ecff;
+  --pads: #b79cff;
+  --jt: #bfe9ff;
+  --pulse: #ffffff;
+  --mL: #171033;
+  --mR: #201645;
+  --mT: #2b2055;
+  --mTs: #8170ee;
+  --mT2: #40327c;
+  --mT2s: #b3a4ff;
+  --mF: #1b1339;
+  --wA: #090518;
+  --wB: #120a2a;
+  --mE: #b790ff;
+  --mEs: #e9dcff;
+  --ld: #cfc0ff;
+  --cE: #ece2ff;
+  --core-fill: #f8f3ff;
+  --core-stroke: none;
+}
+
+/* Light theme: pale panels with dark text on a lavender ground. */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --tx: #17132f;
+  --tx2: #454069;
+  --tx3: #5d5884;
+  --cy: #007d9c;
+  --pu: #6a3fe6;
+  --bad: #c42349;
+
+  --edge: rgba(60, 45, 130, 0.2);
+  --hi: #ffffff;
+  /* Lighter than the glass, but only a little: at full strength a white ray on a pale
+     panel reads as glare. The faint lilac cast keeps it in the panel's own color. */
+  --sheen: rgba(252, 245, 255, 0.3);
+  --shadow: rgba(52, 36, 130, 0.38);
+  --hair: rgba(40, 28, 100, 0.12);
+  --hair2: rgba(40, 28, 100, 0.24);
+
+  --ground: radial-gradient(ellipse 80% 700px at 68% 260px, #d6d0f6 0, #c0b7ec 50%, #a9a0df 100%);
+  --ground-base: #a9a0df;
+  --shade: rgba(169, 160, 223, 0.65);
+  --bar-bg: rgba(238, 234, 255, 0.8);
+  --bar-shadow: inset 0 1px 0 #ffffff, 0 12px 30px -18px var(--shadow);
+  --panel-fill: linear-gradient(180deg, rgba(242, 238, 255, 0.86), rgba(231, 226, 252, 0.78));
+  --panel-border: rgba(255, 255, 255, 0.75);
+  --panel-inner: rgba(60, 45, 130, 0.07);
+  --panel-shadow:
+    inset 0 1px 0 #ffffff, inset 0 -1px 0 color-mix(in srgb, var(--cy) 45%, transparent),
+    0 0 0 1px rgba(60, 45, 130, 0.14), 0 26px 44px -22px var(--shadow);
+  --well: #ebe7fb;
+  --err-tx: #8e1230;
+  --field-bg: rgba(250, 248, 255, 0.85);
+  --menu-bg: rgba(246, 243, 255, 0.98);
+  --menu-shadow: 0 24px 40px -16px var(--shadow);
+  --scrim: rgba(70, 58, 140, 0.4);
+  --dialog-bg: linear-gradient(180deg, #f6f3ff, #ebe6fc);
+
+  --btn-bg: rgba(244, 241, 255, 0.8);
+  --btn-shadow: inset 0 1px 0 #ffffff, 0 0 0 1px rgba(60, 45, 130, 0.1);
+  --solid-bg: #5a3fd6;
+  --solid-border: #5a3fd6;
+  --solid-tx: #ffffff;
+  --solid-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 22px -10px #5a3fd6;
+  --danger-tx: #a01538;
+
+  --mark-tx: var(--tx);
+  --mark-line: linear-gradient(90deg, transparent, var(--cy) 30%, var(--pu) 50%, var(--cy) 70%, transparent);
+  --mark-glow: drop-shadow(0 0 3px rgba(0, 125, 156, 0.6)) drop-shadow(0 -1px 8px rgba(106, 63, 230, 0.45));
+
+  --k1: #00a3b4;
+  --k2: #0895c9;
+  --k3: #1f7fe0;
+  --k4: #3f68e8;
+  --k5: #5a55ea;
+  --k6: #7445e6;
+  --k7: #8a3de0;
+  --k8: #a23ad8;
+  --grid: #4f3ac0;
+  --padf: #ffffff;
+  --pads: #6a3fe6;
+  --jt: #3f68e8;
+  --pulse: #2a14a8;
+  --mL: #8a80cb;
+  --mR: #a096da;
+  --mT: #d8d2f6;
+  --mTs: #5a46d2;
+  --mT2: #ece8fd;
+  --mT2s: #553fd0;
+  --mF: #bcb4e9;
+  --wA: #7c72c0;
+  --wB: #9288d1;
+  --mE: #cdb8ff;
+  --mEs: #7a55f0;
+  --ld: #6a55e0;
+  --cE: #6a55e0;
+  --core-fill: #ffffff;
+  --core-stroke: #6a3fe6;
+}
