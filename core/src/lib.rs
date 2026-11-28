@@ -445,6 +445,9 @@ pub trait JobStore {
 pub trait RunStore {
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>>;
 
+    /// Sets the state and exit code of a run. `output` and `error_output` replace what is
+    /// stored when given; `None` keeps what is stored, so output written earlier through
+    /// `append_run_output` survives the final state change.
     async fn update_job_run_state(
         &self,
         run_id: Uuid,
@@ -452,6 +455,15 @@ pub trait RunStore {
         exit_code: Option<i32>,
         output: Option<String>,
         error_output: Option<String>,
+    ) -> Result<()>;
+
+    /// Appends text to the stored output streams of a run. Called by a worker while the run
+    /// is in progress, which is what lets the API show output before the run ends.
+    async fn append_run_output(
+        &self,
+        run_id: Uuid,
+        output: Option<&str>,
+        error_output: Option<&str>,
     ) -> Result<()>;
 }
 

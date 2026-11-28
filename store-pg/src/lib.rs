@@ -848,8 +848,8 @@ impl RunStore for PgStore {
             UPDATE job_runs
             SET state = $2,
                 exit_code = $3,
-                output = $4,
-                error_output = $5,
+                output = COALESCE($4, output),
+                error_output = COALESCE($5, error_output),
                 finished_at = CASE
                     WHEN $2 IN ('succeeded', 'failed', 'cancelled') THEN now()
                     ELSE finished_at
@@ -860,6 +860,39 @@ impl RunStore for PgStore {
             state_str,
             exit_code,
             output.map(|s| serde_json::Value::String(s)),
+            error_output,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    async fn append_run_output(
+        &self,
+        run_id: Uuid,
+        output: Option<&str>,
+        error_output: Option<&str>,
+    ) -> Result<()> {
+        // The output column is JSONB holding one JSON string, so the append reads it as text
+        // and writes it back as a JSON string. Each append rewrites the stored value, which
+        // costs more as a log grows; a table of output chunks would avoid that if very large
+        // logs become common.
+        sqlx::query!(
+            r#"
+            UPDATE job_runs
+            SET output = CASE
+                    WHEN $2::text IS NULL THEN output
+                    ELSE to_jsonb(COALESCE(output #>> '{}', '') || $2::text)
+                END,
+                error_output = CASE
+                    WHEN $3::text IS NULL THEN error_output
+                    ELSE COALESCE(error_output, '') || $3::text
+                END
+            WHERE id = $1
+            "#,
+            run_id,
+            output,
             error_output,
         )
         .execute(&self.pool)

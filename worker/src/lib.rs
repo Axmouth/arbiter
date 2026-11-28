@@ -3,10 +3,15 @@ use arbiter_core::{
     ArbiterError, ExecutableConfigSnapshotMeta, JobRun, JobRunState, Result, Store, WorkerConfig,
     WorkerRecord, snooze,
 };
-use std::sync::Arc;
-use tokio::io::{AsyncReadExt, BufReader};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
+
+/// How often output collected from a running command is written to the store. This is the
+/// delay before new output becomes visible through the API.
+const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(1000);
 
 // TODO: algo to determine job's "work units" over time? And worker capacity?
 pub async fn run_worker_loop(store: Arc<dyn Store + Send + Sync>, cfg: WorkerConfig) -> ! {
@@ -103,12 +108,12 @@ fn spawn_run_task(store: Arc<dyn Store + Sync + Send>, worker_id: Uuid, run: Job
             }
         };
 
-        let run_output = match snapshot.meta {
+        let exit_code = match snapshot.meta {
             ExecutableConfigSnapshotMeta::Shell {
                 command,
                 working_dir,
                 env,
-            } => execute_shell_command(worker_id, run.id, &command).await,
+            } => execute_shell_command(&store, worker_id, run.id, &command).await,
             _ => {
                 return Err(ArbiterError::ExecutionError(format!(
                     "Not Implemented {} yet",
@@ -117,50 +122,109 @@ fn spawn_run_task(store: Arc<dyn Store + Sync + Send>, worker_id: Uuid, run: Job
             }
         };
 
-        match run_output {
-            Ok(CommandRunOutput {
-                exit_code: 0,
-                error_output,
-                output,
-            }) => {
+        // Output was written to the store while the command ran, so the final update passes
+        // none and leaves what is stored in place.
+        match exit_code {
+            Ok(0) => {
                 store
-                    .update_job_run_state(
-                        run.id,
-                        JobRunState::Succeeded,
-                        Some(0),
-                        output,
-                        error_output,
-                    )
+                    .update_job_run_state(run.id, JobRunState::Succeeded, Some(0), None, None)
                     .await
             }
-            Ok(CommandRunOutput {
-                exit_code,
-                error_output,
-                output,
-            }) => {
+            Ok(exit_code) => {
+                store
+                    .update_job_run_state(run.id, JobRunState::Failed, Some(exit_code), None, None)
+                    .await
+            }
+            Err(e) => {
                 store
                     .update_job_run_state(
                         run.id,
                         JobRunState::Failed,
-                        Some(exit_code),
-                        output,
-                        error_output,
+                        None,
+                        None,
+                        Some(format!("{e}\n")),
                     )
-                    .await
-            }
-            Err(_) => {
-                store
-                    .update_job_run_state(run.id, JobRunState::Failed, None, None, None)
                     .await
             }
         }
     });
 }
 
-pub struct CommandRunOutput {
-    exit_code: i32,
-    output: Option<String>,
-    error_output: Option<String>,
+/// Output read from a running command and not yet written to the store.
+#[derive(Default)]
+struct PendingOutput {
+    output: String,
+    error_output: String,
+}
+
+enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// Reads one output stream of a command to its end, a line at a time, into `pending`.
+///
+/// Whole lines are taken so that a multi-byte character is never split between two writes
+/// to the store. NUL characters are dropped because PostgreSQL text cannot hold them.
+async fn collect_stream(
+    stream: Option<impl AsyncRead + Unpin>,
+    which: OutputStream,
+    pending: Arc<Mutex<PendingOutput>>,
+) {
+    let Some(stream) = stream else { return };
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line).replace('\0', "");
+                let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+                match which {
+                    OutputStream::Stdout => pending.output.push_str(&text),
+                    OutputStream::Stderr => pending.error_output.push_str(&text),
+                }
+            }
+            Err(e) => {
+                tracing::error!("failed to read command output: {e}");
+                break;
+            }
+        }
+    }
+}
+
+/// Writes collected output to the store. If the write fails the text is put back in front
+/// of whatever arrived meanwhile, so the next flush retries it in order.
+async fn flush_output(
+    store: &Arc<dyn Store + Sync + Send>,
+    worker_id: Uuid,
+    run_id: Uuid,
+    pending: &Mutex<PendingOutput>,
+) {
+    let taken = std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
+    if taken.output.is_empty() && taken.error_output.is_empty() {
+        return;
+    }
+
+    fn non_empty(text: &str) -> Option<&str> {
+        (!text.is_empty()).then_some(text)
+    }
+    let result = store
+        .append_run_output(
+            run_id,
+            non_empty(&taken.output),
+            non_empty(&taken.error_output),
+        )
+        .await;
+
+    if let Err(e) = result {
+        tracing::error!("{worker_id}: failed to store output for run {run_id}: {e}");
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.output.insert_str(0, &taken.output);
+        pending.error_output.insert_str(0, &taken.error_output);
+    }
 }
 
 // TODO: run configs and different runners
@@ -169,11 +233,14 @@ pub struct CommandRunOutput {
 // TODO: This can conveniently cover real world use cases like running DB backups, calling webhooks, running remote jobs etc.
 // TODO: Optionally "preload" runners/setup before running jobs a tiny bit before the actual run time, e.g. docker images, ssh connections, db connections, authentication steps, etc.
 // TODO: Potentially start by grabbing jobs a few seconds earlier than scheduled time to allow preloading/setup time. And wait until scheduled time to actually run the job.
+/// Runs a shell command and returns its exit code. Output is written to the store while
+/// the command runs, at `OUTPUT_FLUSH_INTERVAL`, and once more after it ends.
 async fn execute_shell_command(
+    store: &Arc<dyn Store + Sync + Send>,
     worker_id: Uuid,
     run_id: Uuid,
     command: &str,
-) -> Result<CommandRunOutput> {
+) -> Result<i32> {
     #[cfg(windows)]
     let mut cmd = Command::new("cmd");
     #[cfg(windows)]
@@ -185,59 +252,45 @@ async fn execute_shell_command(
     cmd.arg("-c").arg(command);
 
     // TODO: Timeout
-    let mut cmd_run = cmd
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?;
 
-    let status = cmd_run
-        .wait()
-        .await
-        .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?;
+    // Both streams are read while the command runs. Waiting for the command first and
+    // reading afterwards would stall any command that fills the pipe buffer.
+    let pending = Arc::new(Mutex::new(PendingOutput::default()));
+    let stdout_reader = tokio::spawn(collect_stream(
+        child.stdout.take(),
+        OutputStream::Stdout,
+        pending.clone(),
+    ));
+    let stderr_reader = tokio::spawn(collect_stream(
+        child.stderr.take(),
+        OutputStream::Stderr,
+        pending.clone(),
+    ));
 
-    // TODO: handle breaking of tracing due to likely output characters in git bash?
-    let mut output = None;
-    if let Some(stdout) = &mut cmd_run.stdout {
-        let mut out = Vec::new();
-        BufReader::new(stdout)
-            .read_to_end(&mut out)
-            .await
-            .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?;
-        let out_str = String::from_utf8_lossy(&out);
-        if !out_str.is_empty() {
-            output = Some(out_str.to_string())
+    let mut flush_tick = tokio::time::interval(OUTPUT_FLUSH_INTERVAL);
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status,
+            _ = flush_tick.tick() => flush_output(store, worker_id, run_id, &pending).await,
         }
-    }
-
-    let mut error_output = None;
-    if let Some(stderr) = &mut cmd_run.stderr {
-        let mut out = Vec::new();
-        BufReader::new(stderr)
-            .read_to_end(&mut out)
-            .await
-            .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?;
-        let out_str = String::from_utf8_lossy(&out);
-        if !out_str.is_empty() {
-            error_output = Some(out_str.to_string())
-        }
-    }
-
-    let command_output = CommandRunOutput {
-        exit_code: status.code().unwrap_or(-1),
-        output,
-        error_output,
     };
 
-    tracing::debug!(
-        "{worker_id}: Output for run {run_id}: {}",
-        command_output.output.as_deref().unwrap_or_default()
-    );
-    if let Some(error_output) = &command_output.error_output {
-        tracing::debug!("{worker_id}: Error Output for run {run_id}: {error_output}");
-    }
+    // The readers finish when the streams close, which is after the command has exited.
+    let _ = stdout_reader.await;
+    let _ = stderr_reader.await;
+    flush_output(store, worker_id, run_id, &pending).await;
 
-    Ok(command_output)
+    let status = status.map_err(|e| ArbiterError::ExecutionError(e.to_string()))?;
+    let exit_code = status.code().unwrap_or(-1);
+    tracing::debug!("{worker_id}: run {run_id} exited with code {exit_code}");
+
+    Ok(exit_code)
 }
 
 fn count_local_running_tasks() -> u32 {
