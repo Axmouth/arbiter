@@ -12,10 +12,6 @@ export type RunnerType = RunnerConfig['type']
 
 export const runnerTypes: RunnerType[] = ['shell', 'http', 'pgSql', 'mySql', 'python', 'node']
 
-// Runner types a worker can execute today. Jobs of other types can be stored, but their runs
-// do not complete, and the job form says so.
-export const implementedRunners: RunnerType[] = ['shell']
-
 type NameMap = { [key in string]?: string } | null
 
 export function runnerRows(config: RunnerConfig | ExecutableConfigSnapshotMeta): ConfigRow[] {

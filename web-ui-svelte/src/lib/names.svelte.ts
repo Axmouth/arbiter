@@ -26,10 +26,14 @@ export function refreshNames() {
     fetchedAt = 0
   }
   listJobs()
-    .then((jobs) => (names.jobs = Object.fromEntries(jobs.map((job) => [job.id, job.name]))))
+    .then((jobs) => {
+      names.jobs = Object.fromEntries(jobs.map((job) => [job.id, job.name]))
+    })
     .catch(retry)
   listWorkers()
-    .then((workers) => (names.workers = Object.fromEntries(workers.map((w) => [w.id, w.displayName]))))
+    .then((workers) => {
+      names.workers = Object.fromEntries(workers.map((w) => [w.id, w.displayName]))
+    })
     .catch(retry)
 }
 

@@ -1,13 +1,27 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
+  import type { JobRun } from '$types'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { listJobs, listLastRuns } from '../lib/api'
+  import { listJobs, listRuns, streams } from '../lib/api'
   import { cronDescription } from '../lib/cron.svelte'
   import { misfireLabel, plural } from '../lib/format'
   import { polled } from '../lib/poll.svelte'
 
-  const jobs = polled(listJobs, 10_000)
-  const lastRuns = polled(listLastRuns, 5000)
+  const RECENT_RUNS = 500 // newest runs read to find each job's last run
+
+  const jobs = polled(listJobs, { stream: streams.jobs })
+
+  // The API has no "last run of each job" call. The newest runs cover every job that ran
+  // lately; "before now" leaves out runs the scheduler has queued for a time still ahead.
+  const recent = polled(() => listRuns({ before: new Date().toISOString(), limit: RECENT_RUNS }), {
+    stream: streams.runs,
+  })
+
+  // A job that has not run lately is missing from those, so its last run is looked up by
+  // itself, once per visit to the page.
+  let olderRuns = $state<Record<string, JobRun>>({})
+  const lookedUp = new Set<string>()
 
   let filter = $state('')
 
@@ -18,7 +32,26 @@
     // Enabled jobs first, then by name, so the list does not reorder between refreshes.
     return [...matching].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name))
   })
-  const lastRunByJob = $derived(new Map((lastRuns.data ?? []).map((run) => [run.jobId, run])))
+  const lastRunByJob = $derived.by(() => {
+    const map = new Map<string, JobRun>(Object.entries(olderRuns))
+    // Runs arrive newest first, so the first one seen for a job is its last run.
+    for (const run of [...(recent.data ?? [])].reverse()) map.set(run.jobId, run)
+    return map
+  })
+
+  $effect(() => {
+    if (!jobs.data || !recent.data) return
+    const seen = new Set(recent.data.map((run) => run.jobId))
+    for (const job of jobs.data) {
+      if (seen.has(job.id) || lookedUp.has(job.id)) continue
+      lookedUp.add(job.id)
+      listRuns({ byJobId: job.id, before: new Date().toISOString(), limit: 1 })
+        .then(([run]) => {
+          if (run) untrack(() => (olderRuns[job.id] = run))
+        })
+        .catch(() => lookedUp.delete(job.id))
+    }
+  })
 </script>
 
 {#snippet plus()}

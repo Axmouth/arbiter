@@ -1,4 +1,4 @@
-import type { JobRun, JobRunState, MisfirePolicy, WorkerRecord } from '$types'
+import type { BackoffStrategy, JobRun, JobRunState, JobSpec, MisfirePolicy, WorkerRecord } from '$types'
 
 const clock = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
@@ -62,6 +62,13 @@ export function formatCount(n: number): string {
   return n.toLocaleString()
 }
 
+// A size in the largest unit that keeps it readable: "812 B", "14.2 KB", "3.1 MB".
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`
 }
@@ -123,6 +130,23 @@ export function misfireLateSeconds(policy: MisfirePolicy): number | null {
 export function misfireLabel(policy: MisfirePolicy): string {
   if (typeof policy !== 'string') return `Late within ${formatSpan(policy.runIfLateWithin[0] * 1000)}`
   return misfireKinds.find((kind) => kind.value === policy)?.label ?? policy
+}
+
+export const backoffStrategies: { value: BackoffStrategy; label: string; help: string }[] = [
+  { value: 'fixed', label: 'Fixed', help: 'The same wait before every retry.' },
+  { value: 'exponential', label: 'Exponential', help: 'The wait doubles with every retry.' },
+  { value: 'fibonacci', label: 'Fibonacci', help: 'The wait grows more gently: each is the sum of the two before.' },
+]
+
+// What happens when a run of this job fails, in one line.
+export function retryLabel(job: JobSpec): string {
+  if (job.maxAttempts <= 1) return 'No retries'
+  const strategy = backoffStrategies.find((s) => s.value === job.backoffStrategy)?.label.toLowerCase()
+  const wait =
+    job.backoffStrategy === 'fixed'
+      ? `${formatSpan(job.backoffBaseSecs * 1000)} apart`
+      : `${strategy} wait from ${formatSpan(job.backoffBaseSecs * 1000)} up to ${formatSpan(job.backoffCapSecs * 1000)}`
+  return `Up to ${job.maxAttempts} attempts, ${wait}`
 }
 
 // Workers report in every couple of seconds. One that has been quiet this long is shown as

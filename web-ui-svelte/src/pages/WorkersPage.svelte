@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { listWorkers } from '../lib/api'
+  import { listWorkers, streams } from '../lib/api'
   import { formatSpan, isOnline } from '../lib/format'
   import { polled } from '../lib/poll.svelte'
 
-  const workers = polled(listWorkers, 3000)
+  const workers = polled(listWorkers, { stream: streams.workers })
 
-  // Re-evaluated on every refresh, so "seen 4s ago" keeps moving.
-  const now = $derived.by(() => {
-    void workers.data
-    return Date.now()
+  // Ticks so "4s ago" keeps moving between reloads, and a worker that stops reporting turns
+  // offline without waiting for one.
+  let now = $state(Date.now())
+  $effect(() => {
+    const interval = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(interval)
   })
 
   const list = $derived(workers.data ?? [])

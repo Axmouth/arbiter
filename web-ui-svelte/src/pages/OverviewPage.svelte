@@ -2,42 +2,58 @@
   import type { JobRun } from '$types'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { countRuns, listJobs, listRuns, listWorkers } from '../lib/api'
-  import { formatClock, formatDuration, formatSpan, isOnline, plural, runDurationMs } from '../lib/format'
+  import { listJobs, listRuns, listWorkers, streams } from '../lib/api'
+  import { formatClock, formatDuration, formatSpan, isOnline, plural, runDurationMs, runStateOrder } from '../lib/format'
   import { jobName, refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import '../theme/overview.css'
 
   const WINDOW_MS = 60 * 60_000 // the overview looks at the last hour of runs
-  const CHART_RUN_LIMIT = 1000
+  const RUN_LIMIT = 1000 // most runs read for that hour; the counts say so when it is reached
   const RECENT_ROWS = 6
   const NAMED_CHART_ROWS = 3 // busiest jobs get their own chart row; the rest share one
 
-  const jobs = polled(listJobs, 15_000)
-  const workers = polled(listWorkers, 5000)
-  const activity = polled(async () => {
-    refreshNames()
-    const after = new Date(Date.now() - WINDOW_MS).toISOString()
-    const [counts, runs] = await Promise.all([countRuns({ after }), listRuns({ after, limit: CHART_RUN_LIMIT })])
-    return { counts, runs, at: Date.now() }
-  }, 5000)
+  // Each list reloads when the server reports a change of that kind.
+  const jobs = polled(listJobs, { stream: streams.jobs })
+  const workers = polled(listWorkers, { stream: streams.workers })
+  const activity = polled(
+    async () => {
+      refreshNames()
+      const after = new Date(Date.now() - WINDOW_MS).toISOString()
+      const runs = await listRuns({ after, limit: RUN_LIMIT })
+      return { runs, at: Date.now() }
+    },
+    { stream: streams.runs },
+  )
 
   const jobList = $derived(jobs.data ?? [])
   const enabledJobs = $derived(jobList.filter((job) => job.enabled).length)
   const cronByJob = $derived(new Map(jobList.map((job) => [job.id, job.scheduleCron])))
 
   const workerList = $derived(workers.data ?? [])
-  const workersAt = $derived.by(() => {
-    void workers.data
-    return Date.now()
+  // Ticks so "seen 4s ago" keeps moving between reloads, and a worker that stops reporting
+  // turns offline without waiting for one.
+  let workersAt = $state(Date.now())
+  $effect(() => {
+    const interval = setInterval(() => (workersAt = Date.now()), 1000)
+    return () => clearInterval(interval)
   })
   const onlineWorkers = $derived(workerList.filter((worker) => isOnline(worker, workersAt)).length)
 
-  const counts = $derived(activity.data?.counts)
-  const totalRuns = $derived(
-    counts ? counts.queued + counts.running + counts.succeeded + counts.failed + counts.cancelled : 0,
-  )
   const runs = $derived(activity.data?.runs ?? [])
+  // Counted here from the runs read for the chart. If the hour holds more runs than were
+  // read, the total is shown as "1,000+".
+  const counts = $derived.by(() => {
+    if (!activity.data) return undefined
+    const byState = Object.fromEntries(runStateOrder.map((state) => [state, 0])) as Record<
+      (typeof runStateOrder)[number],
+      number
+    >
+    for (const run of runs) byState[run.state]++
+    return byState
+  })
+  const totalRuns = $derived(runs.length)
+  const totalCapped = $derived(runs.length >= RUN_LIMIT)
   const at = $derived(activity.data?.at ?? Date.now())
   // The scheduler queues runs a little ahead of time. Those appear in the chart, right of
   // "now", but a run that is not due yet is not a recent run.
@@ -113,7 +129,7 @@
   </a>
   <a class="fg stat" href="/runs">
     <span class="top"><span class="lbl">Runs, last hour</span>{@render chevron()}</span>
-    <span class="num">{counts ? totalRuns.toLocaleString() : '-'}</span>
+    <span class="num">{counts ? totalRuns.toLocaleString() + (totalCapped ? '+' : '') : '-'}</span>
     <span class="chip">
       <span class="st"><i class="nd ok"></i>{counts?.succeeded ?? 0} ok</span>
       <span class="st"><i class="nd bad"></i>{counts?.failed ?? 0} failed</span>

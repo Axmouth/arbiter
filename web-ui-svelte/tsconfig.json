@@ -12,8 +12,8 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "paths": {
-      "$types": ["../web-ui/src/backend-types/index.ts"]
+      "$types": ["./src/lib/types.ts"]
     }
   },
-  "include": ["src", "dev", "vite.config.ts"]
+  "include": ["src", "vite.config.ts"]
 }

@@ -1,60 +1,47 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { JobRun } from '$types'
+  import type { JobRun, LogChunk } from '$types'
   import ConfigRows from '../components/ConfigRows.svelte'
   import LogViewer from '../components/LogViewer.svelte'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { ApiError, cancelRun, errorMessage, getRun, runJobNow } from '../lib/api'
-  import { formatCount, formatDuration, isActive, runDurationMs } from '../lib/format'
+  import { ApiError, cancelRun, errorMessage, getRun, runJobNow, streams } from '../lib/api'
+  import { formatDuration, isActive, runDurationMs } from '../lib/format'
   import { jobName as lookUpJobName, refreshNames, workerName } from '../lib/names.svelte'
   import { navigate } from '../lib/router.svelte'
   import { runnerRows } from '../lib/runner'
+  import { RunLog } from '../lib/runlog.svelte'
 
   // The parent recreates this component when the id changes, so id is fixed for its lifetime.
   let { id }: { id: string } = $props()
 
-  const POLL_MS = 1000 // refresh interval while the run is queued or running
-  const RETRY_MS = 5000 // wait before retrying after a failed refresh
+  const RETRY_MS = 5000 // wait before trying again after a failed load or a dropped stream
 
-  type Stream = 'out' | 'err'
-
-  // The run without its output. Output is kept apart because it arrives in pieces: each
-  // refresh asks only for the text after what is already here.
   let run = $state<JobRun | null>(null)
-  let outText = $state('')
-  let errText = $state('')
-  // How much of each stream has been received, in characters as the server counts them
-  // (Unicode code points). A JavaScript string length counts UTF-16 units and would drift.
-  let outChars = 0
-  let errChars = 0
   let missing = $state(false)
   let loadError = $state<string | null>(null)
   let actionError = $state<string | null>(null)
   let busy = $state(false)
   let now = $state(Date.now())
-  // Null until the reader picks a tab; until then the tab follows the run's outcome.
-  let chosenStream = $state<Stream | null>(null)
+
+  // svelte-ignore state_referenced_locally
+  const log = new RunLog(id)
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let source: EventSource | undefined
 
+  // Loads the run and its output, then follows it live if it has not finished.
   async function load() {
     clearTimeout(timer)
+    source?.close()
     try {
-      const next = await getRun(id, { outputFrom: outChars, errorOutputFrom: errChars })
+      const next = await getRun(id)
       if (stopped) return
-      if (next.output) {
-        outText += next.output
-        outChars += codePoints(next.output)
-      }
-      if (next.errorOutput) {
-        errText += next.errorOutput
-        errChars += codePoints(next.errorOutput)
-      }
-      run = { ...next, output: null, errorOutput: null }
+      run = next
       loadError = null
-      if (isActive(next.state)) timer = setTimeout(load, POLL_MS)
+      await log.load()
+      if (!stopped && isActive(next.state)) follow()
     } catch (error) {
       if (stopped) return
       if (error instanceof ApiError && error.status === 404) {
@@ -66,10 +53,27 @@
     }
   }
 
-  function codePoints(text: string): number {
-    let count = 0
-    for (const _ of text) count++
-    return count
+  // The stream sends the run whenever it changes and each new piece of output once. The
+  // server ends it when the run finishes. EventSource treats any end as an error and would
+  // reconnect by itself, so it is closed here, and reopened only if the run is still going.
+  function follow() {
+    source = new EventSource(streams.run(id, log.lastSeq), { withCredentials: true })
+
+    source.addEventListener('state', (event) => {
+      const next = JSON.parse((event as MessageEvent).data) as JobRun
+      // A retry starts a new attempt, whose output starts again from nothing.
+      if (run && next.attempt !== run.attempt) log.reset()
+      run = next
+    })
+
+    source.addEventListener('log', (event) => {
+      log.append(JSON.parse((event as MessageEvent).data) as LogChunk[])
+    })
+
+    source.onerror = () => {
+      source?.close()
+      if (!stopped && run && isActive(run.state)) timer = setTimeout(load, RETRY_MS)
+    }
   }
 
   onMount(() => {
@@ -78,6 +82,7 @@
     return () => {
       stopped = true
       clearTimeout(timer)
+      source?.close()
     }
   })
 
@@ -93,25 +98,23 @@
   const durationMs = $derived(run ? runDurationMs(run, now) : null)
   const jobName = $derived(run ? lookUpJobName(run) : '')
 
-  // A failed run opens on its error output, since that is the first thing to read.
-  const stream = $derived<Stream>(
-    chosenStream ?? (run?.state === 'failed' && errText !== '' ? 'err' : 'out'),
-  )
-
   const emptyText = $derived.by(() => {
     if (run?.state === 'queued') return 'Waiting for a worker to pick this run up'
     if (run?.state === 'running') return 'No output yet'
-    return stream === 'err' ? 'This run wrote no error output' : 'This run wrote no output'
+    return 'This run wrote no output'
   })
 
-  function lineCount(text: string): number {
-    return text === '' ? 0 : text.replace(/\r?\n$/, '').split(/\r?\n/).length
+  // A structured result is shown as given, except that JSON is indented for reading.
+  function readable(text: string, mediaType: string | null): string {
+    if (!mediaType?.includes('json')) return text
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2)
+    } catch {
+      return text
+    }
   }
 
-  function lineLabel(text: string): string {
-    const n = lineCount(text)
-    return `${formatCount(n)} ${n === 1 ? 'line' : 'lines'}`
-  }
+  const outcomes = { success: 'Success', failed: 'Failed', retryable: 'Failed, can be retried' }
 
   async function act(action: () => Promise<void>) {
     busy = true
@@ -137,13 +140,6 @@
       await cancelRun(id)
       await load()
     })
-
-  function onTabKey(event: KeyboardEvent) {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    chosenStream = stream === 'err' ? 'out' : 'err'
-    const tabs = (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="tab"]')
-    tabs[chosenStream === 'err' ? 0 : 1]?.focus()
-  }
 </script>
 
 {#snippet backLink()}
@@ -196,49 +192,44 @@
       <div><dt>Duration</dt><dd class="m">{durationMs === null ? '-' : formatDuration(durationMs)}</dd></div>
       <div><dt>Worker</dt><dd class="clip" title={workerName(run.workerId)}>{workerName(run.workerId)}</dd></div>
       <div><dt>Exit code</dt><dd class="m">{run.exitCode ?? '-'}</dd></div>
+      {#if run.attempt > 1}
+        <div><dt>Attempt</dt><dd class="m">{run.attempt}</dd></div>
+      {/if}
+      {#if run.resultStatus}
+        <div><dt>Outcome</dt><dd>{outcomes[run.resultStatus]}</dd></div>
+      {/if}
     </dl>
     {#if actionError}<p class="notice" role="alert">{actionError}</p>{/if}
     {#if loadError}<p class="notice" role="alert">Could not refresh: {loadError}. Retrying.</p>{/if}
   </section>
 
+  {#if run.error}
+    <section class="fg panel">
+      <div class="gh"><h2>Error</h2></div>
+      <div class="pbody"><pre class="code err">{readable(run.error, run.errorMediaType)}</pre></div>
+    </section>
+  {/if}
+
   <section class="fg panel">
-    <!-- svelte-ignore a11y_interactive_supports_focus -->
-    <div class="tabs" role="tablist" aria-label="Run output" onkeydown={onTabKey}>
-      <button
-        class="tab"
-        class:sel={stream === 'err'}
-        type="button"
-        role="tab"
-        aria-selected={stream === 'err'}
-        tabindex={stream === 'err' ? 0 : -1}
-        onclick={() => (chosenStream = 'err')}
-      >
-        {#if errText !== ''}<i class="nd bad"></i>{/if}
-        Error output <span class="m dim">{lineLabel(errText)}</span>
-      </button>
-      <button
-        class="tab"
-        class:sel={stream === 'out'}
-        type="button"
-        role="tab"
-        aria-selected={stream === 'out'}
-        tabindex={stream === 'out' ? 0 : -1}
-        onclick={() => (chosenStream = 'out')}
-      >
-        Output <span class="m dim">{lineLabel(outText)}</span>
-      </button>
-    </div>
-    <!-- Keyed so each stream starts with its own scroll position and collapsed state. -->
-    {#key stream}
-      <LogViewer
-        text={stream === 'err' ? errText : outText}
-        live={run.state === 'running'}
-        label={stream === 'err' ? 'Error output' : 'Output'}
-        filename="{jobName}-{run.id.slice(0, 8)}-{stream === 'err' ? 'error' : 'output'}.log"
-        {emptyText}
-      />
-    {/key}
+    <div class="gh"><h2>Output</h2></div>
+    <LogViewer
+      {log}
+      live={run.state === 'running'}
+      label="Output"
+      filename="{jobName}-{run.id.slice(0, 8)}.log"
+      {emptyText}
+    />
   </section>
+
+  {#if run.result}
+    <section class="fg panel">
+      <div class="gh">
+        <h2>Result</h2>
+        {#if run.resultMediaType}<span class="tag">{run.resultMediaType}</span>{/if}
+      </div>
+      <div class="pbody"><pre class="code">{readable(run.result, run.resultMediaType)}</pre></div>
+    </section>
+  {/if}
 
   <section class="fg panel">
     <div class="gh"><h2>Configuration at run time</h2></div>

@@ -1,24 +1,27 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { tick } from 'svelte'
   import '../theme/log.css'
-  import { formatCount } from '../lib/format'
+  import { formatBytes, formatCount } from '../lib/format'
+  import { toLines, type RunLog } from '../lib/runlog.svelte'
 
-  // Shows one stream of run output.
+  // Shows the output of one run: stdout and stderr together, in the order they were captured,
+  // with stderr lines marked.
   //
   // A long log opens collapsed to its first and last lines, which is where the cause of a
-  // failure usually is, and both fit in the box without scrolling. The hidden middle is revealed
-  // on request, in steps when it is large, so the page never has to render a whole huge log.
+  // failure usually is, and both fit in the box without scrolling. The middle is revealed on
+  // request, in steps. Some of it may not have been loaded from the server yet; revealing it
+  // loads it.
   //
   // While a run is live the view follows new lines, until the reader scrolls up.
 
   let {
-    text,
+    log,
     live = false,
     label,
     filename,
     emptyText = 'No output',
   }: {
-    text: string
+    log: RunLog
     live?: boolean
     label: string
     filename: string
@@ -33,20 +36,34 @@
   const LIVE_WINDOW = 3000 // most lines kept on screen while following a live run
   const END_SLACK_PX = 24 // how close to the bottom still counts as "at the end"
 
-  // Windows programs end lines with a carriage return and a line feed. Both forms are split
-  // the same way, so no stray carriage return is left on a line.
-  const lines = $derived(text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/))
-  const total = $derived(lines.length)
+  // With a gap in what is loaded there are two blocks of lines, the start and the end.
+  // Without one they are the same list.
+  const startLines = $derived(toLines(log.gap ? log.head : log.tail))
+  const endLines = $derived(log.gap ? toLines(log.tail) : startLines)
 
-  // Two ranges are visible: [0, headEnd) and [tailStart, total). They are absolute line
-  // indexes, so lines arriving on a live run extend the tail without moving what is on screen.
-  const collapsedAtStart = untrack(() => total > COLLAPSE_OVER)
-  let headEnd = $state(collapsedAtStart ? HEAD : 0)
-  let tailStart = $state(collapsedAtStart ? untrack(() => total) - TAIL : 0)
+  // Two ranges are visible: startLines[0, headTo) and endLines[tailFrom, end).
+  let headTo = $state(0)
+  let tailFrom = $state(0)
+  let windowSet = false
 
-  const head = $derived(lines.slice(0, Math.min(headEnd, tailStart)))
-  const tail = $derived(lines.slice(tailStart))
-  const hidden = $derived(Math.max(0, tailStart - headEnd))
+  // Chooses the opening view once the first load has finished.
+  $effect(() => {
+    if (!log.loaded || windowSet) return
+    windowSet = true
+    if (log.gap || endLines.length > COLLAPSE_OVER) {
+      headTo = Math.min(HEAD, startLines.length)
+      tailFrom = Math.max(endLines.length - TAIL, log.gap ? 0 : headTo)
+    }
+  })
+
+  const headShown = $derived(startLines.slice(0, log.gap ? headTo : Math.min(headTo, tailFrom)))
+  const tailShown = $derived(endLines.slice(tailFrom))
+  // Lines that are loaded but collapsed.
+  const hiddenLines = $derived(
+    log.gap ? startLines.length - headTo + tailFrom : Math.max(0, tailFrom - headTo),
+  )
+  const collapsed = $derived(hiddenLines > 0 || log.gap)
+  const shownCount = $derived(headShown.length + tailShown.length)
 
   let box = $state<HTMLDivElement>()
   // True while the view is at the end of the log. It starts true so that a run which goes
@@ -56,27 +73,34 @@
   let copyState = $state<'idle' | 'done' | 'failed'>('idle')
 
   const status = $derived.by(() => {
-    if (total === 0) return emptyText
-    const count = `${formatCount(total)} ${total === 1 ? 'line' : 'lines'}`
-    if (live) return follow ? `Live, ${count}, following new output` : `Live, ${count}. Scrolled up, not following`
-    if (hidden > 0) {
-      return `Showing the first ${formatCount(head.length)} and last ${formatCount(tail.length)} of ${count}`
-    }
-    return `All ${count}`
+    if (!log.loaded) return 'Loading output'
+    if (log.error) return `Could not load output: ${log.error}`
+    if (log.isEmpty) return emptyText
+    if (live) return follow ? 'Live, following new output' : 'Live. Scrolled up, not following'
+    if (collapsed) return `Showing the first ${formatCount(headShown.length)} and last ${formatCount(tailShown.length)} lines`
+    return `All ${formatCount(shownCount)} ${shownCount === 1 ? 'line' : 'lines'}`
+  })
+
+  const hiddenText = $derived.by(() => {
+    const parts: string[] = []
+    if (hiddenLines > 0) parts.push(`${formatCount(hiddenLines)} lines hidden`)
+    if (log.gap) parts.push(`about ${formatBytes(log.unloadedBytes)} not loaded yet`)
+    return parts.join(', ')
   })
 
   // Keeps the newest line in view while following.
   $effect(() => {
-    void total
+    void endLines.length
+    void tailShown.at(-1)?.text
     if (live && follow && box) box.scrollTop = box.scrollHeight
   })
 
-  // Bounds the rendered tail on a long live run. Skipped while the reader has scrolled up, so
-  // lines they are reading are never taken away.
+  // Bounds the lines on screen during a long live run. Skipped while the reader has scrolled
+  // up, so lines they are reading are never taken away.
   $effect(() => {
-    if (live && follow && total - tailStart > LIVE_WINDOW) {
-      headEnd = Math.max(headEnd, HEAD)
-      tailStart = total - (LIVE_WINDOW - STEP)
+    if (live && follow && endLines.length - tailFrom > LIVE_WINDOW) {
+      if (!log.gap) headTo = Math.max(headTo, Math.min(HEAD, startLines.length))
+      tailFrom = endLines.length - (LIVE_WINDOW - STEP)
     }
   })
 
@@ -91,25 +115,33 @@
   }
 
   function revealAll() {
-    tailStart = headEnd
+    tailFrom = headTo
   }
 
-  function revealNext() {
-    headEnd = Math.min(headEnd + STEP, tailStart)
+  // Loading can join the two blocks into one or lengthen the end block at its front. The
+  // end window is therefore remembered as a distance from the end and restored afterwards.
+  async function revealNext() {
+    const fromEnd = endLines.length - tailFrom
+    if (log.gap && headTo >= startLines.length) await log.loadNext()
+    tailFrom = endLines.length - fromEnd
+    headTo = Math.min(headTo + STEP, log.gap ? startLines.length : tailFrom)
   }
 
   // Lines are inserted above the reader's position, so the scroll offset is moved by the
   // inserted height to keep the same lines in view.
   async function revealPrevious() {
     const before = box?.scrollHeight ?? 0
-    tailStart = Math.max(tailStart - STEP, headEnd)
+    const fromEnd = endLines.length - tailFrom
+    if (log.gap && tailFrom === 0) await log.loadPrevious()
+    const floor = log.gap ? 0 : headTo
+    tailFrom = Math.max(floor, endLines.length - fromEnd - STEP)
     await tick()
     if (box) box.scrollTop += box.scrollHeight - before
   }
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(await log.fullText())
       copyState = 'done'
     } catch {
       copyState = 'failed'
@@ -117,14 +149,18 @@
     setTimeout(() => (copyState = 'idle'), 1600)
   }
 
-  function download() {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+  async function download() {
+    const url = URL.createObjectURL(new Blob([await log.fullText()], { type: 'text/plain' }))
     const link = document.createElement('a')
     link.href = url
     link.download = filename
     link.click()
     URL.revokeObjectURL(url)
   }
+
+  // Line numbers are known for the start block, and for the end block only when nothing
+  // between the two is missing.
+  const lastNumber = $derived(log.gap ? headTo : endLines.length)
 </script>
 
 <div class="logbar">
@@ -133,14 +169,14 @@
     {status}
   </span>
   <div class="tools">
-    <button class="btn small" type="button" onclick={jumpToEnd} disabled={total === 0}>Jump to end</button>
+    <button class="btn small" type="button" onclick={jumpToEnd} disabled={log.isEmpty}>Jump to end</button>
     <button class="btn small" type="button" aria-pressed={wrap} onclick={() => (wrap = !wrap)}>
       {wrap ? 'Unwrap lines' : 'Wrap lines'}
     </button>
-    <button class="btn small" type="button" onclick={copy} disabled={total === 0}>
+    <button class="btn small" type="button" onclick={copy} disabled={log.isEmpty}>
       {copyState === 'done' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}
     </button>
-    <button class="btn small" type="button" onclick={download} disabled={total === 0}>Download</button>
+    <button class="btn small" type="button" onclick={download} disabled={log.isEmpty}>Download</button>
   </div>
 </div>
 
@@ -154,27 +190,29 @@
   tabindex="0"
   role="region"
   aria-label={label}
-  style:--nw="max(60px, {String(total).length + 3}ch)"
+  style:--nw="max(60px, {String(lastNumber).length + 3}ch)"
 >
-  {#if total === 0}
-    <div class="lognote">{emptyText}</div>
+  {#if log.isEmpty}
+    <div class="lognote">{log.loaded ? emptyText : 'Loading output'}</div>
   {:else}
-    {#each head as line, i (i)}
-      <div class="ll"><span class="n">{i + 1}</span><span>{line}</span></div>
+    {#each headShown as line, i (line.key)}
+      <div class="ll" class:err={line.stream === 'stderr'}><span class="n">{i + 1}</span><span>{line.text}</span></div>
     {/each}
-    {#if hidden > 0}
+    {#if collapsed}
       <div class="lgap">
-        {#if hidden <= REVEAL_ALL_UP_TO}
-          <button type="button" onclick={revealAll}>Show {formatCount(hidden)} hidden lines</button>
+        {#if !log.gap && hiddenLines <= REVEAL_ALL_UP_TO}
+          <button type="button" onclick={revealAll}>Show {formatCount(hiddenLines)} hidden lines</button>
         {:else}
-          <span>{formatCount(hidden)} lines hidden</span>
-          <button type="button" onclick={revealNext}>Show next {formatCount(STEP)}</button>
-          <button type="button" onclick={revealPrevious}>Show previous {formatCount(STEP)}</button>
+          <span>{hiddenText}</span>
+          <button type="button" onclick={revealNext} disabled={log.busy}>Show next</button>
+          <button type="button" onclick={revealPrevious} disabled={log.busy}>Show previous</button>
         {/if}
       </div>
     {/if}
-    {#each tail as line, i (tailStart + i)}
-      <div class="ll"><span class="n">{tailStart + i + 1}</span><span>{line}</span></div>
+    {#each tailShown as line, i (line.key)}
+      <div class="ll" class:err={line.stream === 'stderr'}>
+        <span class="n">{log.gap ? '' : tailFrom + i + 1}</span><span>{line.text}</span>
+      </div>
     {/each}
   {/if}
 </div>

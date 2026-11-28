@@ -1,12 +1,21 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import type { CronPreview, JobSpec, MisfirePolicy, RunnerConfig } from '$types'
+  import type { BackoffStrategy, CronPreview, JobSpec, MisfirePolicy, RunnerConfig } from '$types'
   import Dropdown from '../components/Dropdown.svelte'
-  import { createJob, cronPreview, errorMessage, getJob, updateJob } from '../lib/api'
+  import { createJob, cronPreview, errorMessage, getJob, getJobEnv, listDbConfigs, updateJob } from '../lib/api'
   import { tidy } from '../lib/cron.svelte'
-  import { formatDay, formatClock, misfireKind, misfireKinds, misfireLateSeconds, type MisfireKind } from '../lib/format'
+  import {
+    backoffStrategies,
+    formatDay,
+    formatClock,
+    misfireKind,
+    misfireKinds,
+    misfireLateSeconds,
+    type MisfireKind,
+  } from '../lib/format'
+  import { polled } from '../lib/poll.svelte'
   import { navigate } from '../lib/router.svelte'
-  import { implementedRunners, runnerTypes, type RunnerType } from '../lib/runner'
+  import { runnerTypes, type RunnerType } from '../lib/runner'
 
   // Creates a job, or edits the one with the given id. The parent recreates this component
   // when the id changes.
@@ -28,6 +37,15 @@
   let misfire = $state<MisfireKind>('runImmediately')
   let lateSeconds = $state(DEFAULT_LATE_SECONDS)
 
+  // Retry settings start at the server's defaults: one attempt, which means no retries.
+  let maxAttempts = $state(1)
+  let backoff = $state<BackoffStrategy>('exponential')
+  let backoffBaseSecs = $state(30)
+  let backoffCapSecs = $state(3600)
+
+  // Environment variables, edited as one KEY=value per line.
+  let envText = $state('')
+
   // Every runner type keeps its own fields, so switching type and back loses nothing.
   // Optional values are held as text here and converted when the request is built.
   let shell = $state({ command: '', workingDir: '' })
@@ -40,6 +58,16 @@
   const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => ({ value: method, label: method }))
   const misfireOptions = misfireKinds.map(({ value, label }) => ({ value, label }))
   const misfireHelp = $derived(misfireKinds.find((kind) => kind.value === misfire)?.help ?? '')
+  const backoffOptions = backoffStrategies.map(({ value, label }) => ({ value, label }))
+  const backoffHelp = $derived(backoffStrategies.find((s) => s.value === backoff)?.help ?? '')
+
+  // Stored database connections, which a database job names by id.
+  const dbConfigs = polled(listDbConfigs, { everyMs: 0 })
+  const connectionOptions = $derived(
+    (dbConfigs.data ?? [])
+      .filter((config) => config.engine === runner)
+      .map((config) => ({ value: config.id, label: `${config.name} (${config.host}/${config.database})` })),
+  )
 
   const text = (value: string | null | undefined) => value ?? ''
   const numberText = (value: number | null) => (value === null ? '' : String(value))
@@ -50,6 +78,10 @@
     maxConcurrency = job.maxConcurrency
     misfire = misfireKind(job.misfirePolicy)
     lateSeconds = misfireLateSeconds(job.misfirePolicy) ?? DEFAULT_LATE_SECONDS
+    maxAttempts = job.maxAttempts
+    backoff = job.backoffStrategy
+    backoffBaseSecs = job.backoffBaseSecs
+    backoffCapSecs = job.backoffCapSecs
 
     const cfg = job.runnerCfg
     runner = cfg.type
@@ -85,8 +117,14 @@
 
   onMount(() => {
     if (id === null) return
-    getJob(id)
-      .then(fill)
+    Promise.all([getJob(id), getJobEnv(id)])
+      .then(([job, env]) => {
+        fill(job)
+        envText = Object.entries(env)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => `${key}=${value}`)
+          .join('\n')
+      })
       .catch((error) => (loadError = errorMessage(error)))
       .finally(() => (loading = false))
   })
@@ -138,6 +176,21 @@
     }
   }
 
+  // "KEY=value" lines to a map. Blank lines and lines without "=" are ignored; a value may
+  // itself contain "=".
+  function parseEnv(lines: string): Record<string, string> {
+    const env: Record<string, string> = {}
+    for (const line of lines.split('\n')) {
+      const equals = line.indexOf('=')
+      const key = line.slice(0, equals).trim()
+      if (equals > 0 && key !== '') env[key] = line.slice(equals + 1)
+    }
+    return env
+  }
+
+  // Every runner type except http starts a process or opens a connection that can use these.
+  const usesEnv = $derived(runner === 'shell' || runner === 'python' || runner === 'node')
+
   function misfirePolicy(): MisfirePolicy {
     return misfire === 'runIfLateWithin' ? { runIfLateWithin: [Math.max(1, Math.floor(lateSeconds)), 0] } : misfire
   }
@@ -181,6 +234,15 @@
         runnerConfig: runnerConfig(),
         maxConcurrency: Math.max(1, Math.floor(maxConcurrency)),
         misfirePolicy: misfirePolicy(),
+        retry: {
+          maxAttempts: Math.max(1, Math.floor(maxAttempts)),
+          backoffStrategy: backoff,
+          backoffBaseSecs: Math.max(1, Math.floor(backoffBaseSecs)),
+          backoffCapSecs: Math.max(1, Math.floor(backoffCapSecs)),
+        },
+        // Sent as a whole: on an edit it replaces the job's variables, so removing a line
+        // here removes that variable.
+        env: usesEnv ? parseEnv(envText) : {},
       }
       const saved = id === null ? await createJob(fields) : await updateJob(id, fields)
       navigate(`/jobs/${saved.id}`)
@@ -268,11 +330,6 @@
               </button>
             {/each}
           </div>
-          {#if !implementedRunners.includes(runner)}
-            <div class="hint bad">
-              Workers do not run {runner} jobs yet. The job can be saved, but its runs will not finish.
-            </div>
-          {/if}
         </div>
 
         {#if runner === 'shell'}
@@ -308,11 +365,20 @@
         {:else if runner === 'pgSql' || runner === 'mySql'}
           {@const db = runner === 'pgSql' ? pgSql : mySql}
           <div class="fld">
-            <label for="job-config">Connection config id</label>
-            <input class="in m" id="job-config" type="text" spellcheck="false" required aria-describedby="job-config-hint" bind:value={db.configId} />
-            <div class="hint" id="job-config-hint">
-              The id of a stored connection config. Connection configs cannot be managed from this interface yet.
-            </div>
+            <span class="lab">Connection</span>
+            {#if connectionOptions.length > 0}
+              <Dropdown
+                options={[{ value: '', label: 'Choose a connection' }, ...connectionOptions]}
+                bind:value={db.configId}
+                label="Connection"
+              />
+            {:else}
+              <div class="hint" style="margin-top: 0">
+                {dbConfigs.loaded
+                  ? `No ${runner === 'pgSql' ? 'PostgreSQL' : 'MySQL'} connection is stored yet. This interface cannot create one yet; add it in the current interface under DB configs.`
+                  : 'Loading connections'}
+              </div>
+            {/if}
           </div>
           <div class="fld">
             <label for="job-query">Query</label>
@@ -345,6 +411,17 @@
           {@render timeoutField(node, 'job-node-timeout')}
         {/if}
 
+        {#if usesEnv}
+          <div class="fld">
+            <label for="job-env">Environment variables (optional)</label>
+            <textarea class="in" id="job-env" spellcheck="false" placeholder="API_URL=https://example.internal" aria-describedby="job-env-hint" bind:value={envText}></textarea>
+            <div class="hint" id="job-env-hint">
+              One per line, as NAME=value. To use a stored secret, write secret: and its name as the
+              value, for example TOKEN=secret:deploy-token.
+            </div>
+          </div>
+        {/if}
+
         <h2 class="sec">Behaviour</h2>
         <div class="row2">
           <div class="fld">
@@ -363,6 +440,35 @@
           {/if}
         </div>
         <div class="hint">{misfireHelp}</div>
+
+        <h2 class="sec">If a run fails</h2>
+        <div class="row2">
+          <div class="fld">
+            <label for="job-attempts">Attempts in total</label>
+            <input class="in" id="job-attempts" type="number" min="1" step="1" required bind:value={maxAttempts} />
+          </div>
+          {#if maxAttempts > 1}
+            <div class="fld">
+              <span class="lab">Wait between attempts</span>
+              <Dropdown options={backoffOptions} bind:value={backoff} label="Wait between attempts" />
+            </div>
+            <div class="fld">
+              <label for="job-backoff-base">{backoff === 'fixed' ? 'Wait (seconds)' : 'First wait (seconds)'}</label>
+              <input class="in" id="job-backoff-base" type="number" min="1" step="1" required bind:value={backoffBaseSecs} />
+            </div>
+            {#if backoff !== 'fixed'}
+              <div class="fld">
+                <label for="job-backoff-cap">Longest wait (seconds)</label>
+                <input class="in" id="job-backoff-cap" type="number" min="1" step="1" required bind:value={backoffCapSecs} />
+              </div>
+            {/if}
+          {/if}
+        </div>
+        <div class="hint">
+          {maxAttempts > 1
+            ? `${backoffHelp} Each wait is varied a little at random, so retries do not arrive together.`
+            : 'With one attempt, a failed run is not retried.'}
+        </div>
       </div>
 
       {#if saveError}<p class="notice" role="alert">{saveError}</p>{/if}

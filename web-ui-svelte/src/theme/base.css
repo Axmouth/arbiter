@@ -574,3 +574,8 @@ a.tr:hover {
   font-size: 14px;
   color: var(--err-tx);
 }
+
+.code.err {
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  color: var(--err-tx);
+}

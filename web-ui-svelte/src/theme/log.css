@@ -88,3 +88,15 @@
   color: var(--tx2);
   font: 400 14px/1.4 'Inter Variable', Inter, sans-serif;
 }
+
+/* Lines captured from the error stream. The color is backed by a mark in the margin, so the
+   difference does not rest on color alone. */
+.ll.err {
+  color: var(--err-tx);
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+
+.lgap button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

@@ -3,9 +3,20 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import StateMark from '../components/StateMark.svelte'
   import When from '../components/When.svelte'
-  import { ApiError, cronPreview, deleteJob, errorMessage, getJob, listRuns, runJobNow, setJobEnabled } from '../lib/api'
+  import {
+    ApiError,
+    cronPreview,
+    deleteJob,
+    errorMessage,
+    getJob,
+    getJobEnv,
+    listRuns,
+    runJobNow,
+    setJobEnabled,
+    streams,
+  } from '../lib/api'
   import { tidy } from '../lib/cron.svelte'
-  import { formatDuration, formatSpan, misfireLabel, runDurationMs } from '../lib/format'
+  import { formatDuration, formatSpan, misfireLabel, retryLabel, runDurationMs } from '../lib/format'
   import { refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import { navigate } from '../lib/router.svelte'
@@ -16,25 +27,36 @@
 
   const RECENT_RUNS = 8
 
-  // Null means the server has no such job.
-  const job = polled(async () => {
-    try {
-      return await getJob(id)
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null
-      throw error
-    }
-  }, 10_000)
+  // Null means the server has no such job, or none this account may see.
+  const job = polled(
+    async () => {
+      try {
+        return await getJob(id)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null
+        throw error
+      }
+    },
+    { stream: streams.jobs },
+  )
 
-  const runs = polled(() => {
-    refreshNames()
-    return listRuns({ byJobId: id, limit: RECENT_RUNS })
-  }, 5000)
+  // Environment variables are stored beside the job. A value is either plain text or a
+  // reference to a stored secret ("secret:<name>"), which shows the reference, not the secret.
+  const env = polled(() => getJobEnv(id).catch(() => ({}) as Record<string, string>), { stream: streams.jobs })
+  const envEntries = $derived(Object.entries(env.data ?? {}).sort(([a], [b]) => a.localeCompare(b)))
+
+  const runs = polled(
+    () => {
+      refreshNames()
+      return listRuns({ byJobId: id, limit: RECENT_RUNS })
+    },
+    { stream: streams.runs },
+  )
 
   const cron = $derived(job.data?.scheduleCron ?? null)
 
   // Reloads when the schedule changes, and on an interval so "next run" stays ahead of now.
-  const preview = polled(async () => (cron ? cronPreview(cron, 1) : null), 15_000)
+  const preview = polled(async () => (cron ? cronPreview(cron, 5) : null), { everyMs: 15_000 })
 
   // Ticks so "in 48s" counts down between refreshes.
   let now = $state(Date.now())
@@ -44,6 +66,12 @@
   })
 
   const nextRun = $derived(preview.data?.next.find((at) => Date.parse(at) > now) ?? null)
+
+  // A schedule that fires every few seconds uses up the times it was given before the next
+  // timed reload. When none of them is still ahead, new ones are fetched at once.
+  $effect(() => {
+    if (preview.data && preview.data.next.length > 0 && nextRun === null) void preview.refresh()
+  })
 
   let busy = $state(false)
   let actionError = $state<string | null>(null)
@@ -169,10 +197,16 @@
             </dd>
           {/if}
           <ConfigRows rows={runnerRows(spec.runnerCfg)} />
+          {#if envEntries.length > 0}
+            <dt>Environment</dt>
+            <dd><pre class="code">{envEntries.map(([key, value]) => `${key}=${value}`).join('\n')}</pre></dd>
+          {/if}
           <dt>Concurrency</dt>
           <dd class="m">{spec.maxConcurrency}</dd>
           <dt>Misfire policy</dt>
           <dd>{misfireLabel(spec.misfirePolicy)}</dd>
+          <dt>If a run fails</dt>
+          <dd>{retryLabel(spec)}</dd>
         </dl>
       </div>
     </section>

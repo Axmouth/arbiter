@@ -365,6 +365,18 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 
 ## 9. UI (no changes yet; queued)
 
+- `[WIP]` Svelte interface (`web-ui-svelte/`, see IMPLEMENTED_SURFACE.md). Open items:
+  `[PLANNED]` the admin pages the React UI has (Secrets, DbConfigs with inline secret
+  creation, Tenants, Users, Keyholders with rotation progress);
+  `[PLANNED]` filter runs by state with a count per state, which needs a `state` filter on
+  `GET /runs` and a counts endpoint (both stores + conformance cases), and would also give
+  the Overview exact totals in place of counting the newest 1000 runs;
+  `[PLANNED]` a "last run per job" read for the job list, which today takes the newest 500
+  runs plus one lookup per job that is not among them;
+  `[PLANNED]` decide whether it replaces `web-ui`, and if so build it into `ui_dist`, move
+  the ts-rs export target, and rewrite `DESIGN.md`, whose rules (no parallax, borders over
+  shadows) it does not follow;
+  `[PLANNED]` a designed narrow-screen layout.
 - `[PLANNED]` Live log streaming view + run detail.
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
 - `[PLANNED]` Import/export of job definitions.

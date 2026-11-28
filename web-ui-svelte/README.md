@@ -1,27 +1,22 @@
 # Arbiter web UI (Svelte)
 
-The Arbiter web interface, written in Svelte. It is built beside the earlier React app in
-`web-ui` so the two can be compared, and covers every page of that app plus an API reference.
+A second implementation of the Arbiter web interface, in Svelte, built beside the React app
+in `web-ui` so the two can be compared before one replaces the other. It is experimental:
+the node does not serve it, and it does not yet cover the administration pages.
 
 ## Running it
+
+Start a node first (`./dev.sh --skip-ui` from the repository root starts Postgres and an
+all-in-one node on port 8080). Then:
 
 ```
 npm install
 npm run dev
 ```
 
-`dev` serves the app on http://localhost:5173 and passes API calls to an Arbiter API server on
-port 8080. Start that server first, and a node if runs should execute.
-
-```
-npm run dev:mock
-```
-
-`dev:mock` needs no API server, database or worker. It answers the API from
-`dev/mock-api.ts`, which keeps made-up jobs, runs and workers in memory. Any username and
-password sign in. The mock includes a failed run, a run with a 30,000-line log, and a run
-that is in progress when the server starts. Starting a run by hand produces output for about
-a minute.
+`dev` serves the app on http://localhost:5173 and passes API calls, the OpenAPI description,
+the Swagger UI and the server-sent event streams on to the node. Sign in with the admin
+account from the node's config.
 
 `npm run check` type-checks the code and templates. `npm run build` writes the production
 files to `dist`.
@@ -31,14 +26,17 @@ files to `dist`.
 | Address | Page |
 | --- | --- |
 | `/` | Overview: counts, run activity for the last hour, recent runs, workers |
-| `/jobs` | Job list |
-| `/jobs/new`, `/jobs/{id}/edit` | Job form, with a live preview of the schedule |
+| `/jobs` | Job list, with each job's last run |
+| `/jobs/new`, `/jobs/{id}/edit` | Job form: all six runner types, environment variables, retry settings, a live preview of the schedule |
 | `/jobs/{id}` | One job: configuration, next run, recent runs, run now, enable, delete |
-| `/runs` | Run list, filtered by job, time range and state. Filters are kept in the address |
-| `/runs/{id}` | One run, with output that updates while the run is in progress |
+| `/runs` | Run list, filtered by job and time range. Filters are kept in the address |
+| `/runs/{id}` | One run: live output, structured result and error, configuration at run time |
 | `/workers` | Worker list |
 | `/reference` | API reference, generated from the server's OpenAPI description |
 | `/login` | Sign in |
+
+Not built yet: Secrets, DB configs, Tenants, Users, Keyholders. Use the React interface for
+those.
 
 ## Shape of the app
 
@@ -47,22 +45,30 @@ files to `dist`.
 - No runtime dependencies besides the three font packages. Routing
   (`src/lib/router.svelte.ts`), data loading (`src/lib/api.ts`, `src/lib/poll.svelte.ts`) and
   the controls under `src/components` are small local modules.
-- API types are imported from `web-ui/src/backend-types`, which ts-rs generates from the Rust
-  code (`cargo test export_bindings`). They need a new home if `web-ui` is removed.
+- Lists stay current through the server's change streams (`/jobs/stream`, `/runs/stream`,
+  `/workers/stream`): a ping reloads the list, with a slow timer as a backstop. The run page
+  follows `/runs/{id}/stream` for the run's state and new output.
+- Run output is read as the numbered chunks the server stores (`src/lib/runlog.svelte.ts`).
+  A long log loads only its start and end; the middle is fetched when the reader asks.
+- API types come from `web-ui/src/backend-types`, which ts-rs generates from the Rust code
+  (`cargo test export_bindings`). `src/lib/types.ts` re-exports the ones used here. They need
+  a new home if `web-ui` is removed.
 - The look lives in plain CSS under `src/theme`. `tokens.css` holds every color for the dark
   and light themes; the other files style shared parts and single pages. Components have no
   `<style>` blocks of their own: the board forces global rules anyway (see `tokens.css`), and
   one place for styles is easier to follow than two.
 - Fonts come from `@fontsource-variable` packages. They are downloaded by `npm install`, with
   versions and checksums pinned in `package-lock.json`, and are not committed.
-- `dev/openapi.snapshot.json` is a copy of the server's `/apidoc/openapi.json`, used only by
-  the mock. Refresh it from a running server when the API changes.
 
 ## Known gaps
 
-- Workers run shell jobs only. Other runner types can be saved; the job form says their runs
-  will not finish.
-- Database jobs need the id of a stored connection config, and there is no page to manage
-  those configs yet.
+- Runs cannot be filtered or counted by state: the API has no such filter yet. The Overview
+  counts the newest 1,000 runs of the last hour and shows "1,000+" beyond that.
+- The job list finds each job's last run among the newest 500 runs, then asks once per job
+  for any job not among them.
+- A database job picks from stored connections, but connections are created in the React
+  interface.
+- A job can be started by hand only while it is enabled, because workers skip runs of
+  disabled jobs. New jobs are created disabled.
 - A run can be cancelled only while it is queued.
 - Narrow screens work but have not been designed for.
