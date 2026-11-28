@@ -81,6 +81,7 @@ pub fn api_router_v1(keys: JwtKeys) -> OpenApiRouter<AppState> {
         .routes(routes!(set_setting))
         .routes(routes!(list_workers))
         .route("/workers/stream", axum::routing::get(workers_stream))
+        .routes(routes!(cron_preview))
         .routes(routes!(create_secret))
         .routes(routes!(list_secrets))
         .routes(routes!(rotate_kek))

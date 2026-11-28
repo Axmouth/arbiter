@@ -147,6 +147,8 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
   `POST /runs/{id}/cancel`, `POST /runs/prune`.
 - **Settings:** `GET/PUT /settings`.
 - **Workers:** `GET /workers`, `GET /workers/stream` (SSE: register/reclaim notify + presence tick).
+- **Cron:** `GET /cron/preview?expr=&count=` (a description of the expression and its next
+  fire times from the scheduler's parser, or `invalid_cron`; reads no stored data).
 - **Secrets:** `POST/GET /secrets`, `DELETE /secrets/{id}`, `POST /secrets/rotate`,
   `GET /secrets/rotation`, `GET /secrets/rotation/stream` (SSE).
 - **Tenants:** `POST/GET /tenants`.

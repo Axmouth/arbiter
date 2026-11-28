@@ -5,6 +5,7 @@ use crate::extractors::ValidatedQuery;
 use crate::queries::*;
 use crate::requests::*;
 use crate::responses::ApiResponse;
+use crate::responses::CronPreview;
 use crate::responses::HealthCheckResponse;
 use crate::responses::RunLogPage;
 use crate::state::AppState;
@@ -12,6 +13,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::Duration;
+use chrono::Timelike;
 use chrono::Utc;
 use arbiter_core::ArbiterError;
 use arbiter_core::MisfirePolicy;
@@ -777,6 +779,52 @@ pub async fn workers_stream(
             store.await_workers_change().await;
         })
     })
+}
+
+/// Describes a cron expression and lists its next fire times, so a form can show what a
+/// schedule means, or why it is invalid, before it is saved. Uses the same parser as job
+/// validation and the scheduler. Reads no stored data, so it needs no tenant scope.
+#[utoipa::path(
+    get,
+    path = "/cron/preview",
+    params(CronPreviewQuery),
+    responses(
+        (status = 200, body = ApiResponse<CronPreview>),
+        (status = 400, description = "Invalid cron expression")
+    )
+)]
+#[axum::debug_handler]
+pub async fn cron_preview(
+    ValidatedQuery(params): ValidatedQuery<CronPreviewQuery>,
+) -> Result<ApiResponse<CronPreview>, StatusCode> {
+    const DEFAULT_COUNT: u32 = 5;
+    const MAX_COUNT: u32 = 20;
+
+    let cron = match croner::Cron::from_str(params.expr.trim()) {
+        Ok(cron) => cron,
+        Err(e) => {
+            return Ok(ApiResponse::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_cron",
+                format!("{}", e),
+            ));
+        }
+    };
+
+    let count = params.count.unwrap_or(DEFAULT_COUNT).min(MAX_COUNT) as usize;
+    // Start from a whole second: the iterator carries the start's sub-second part into every
+    // result, and the scheduler plans runs on whole seconds.
+    let now = Utc::now();
+    let start = now.with_nanosecond(0).unwrap_or(now);
+    let next = cron.iter_after(start).take(count).collect();
+
+    Ok(ApiResponse::ok(
+        CronPreview {
+            description: cron.describe(),
+            next,
+        },
+        StatusCode::OK,
+    ))
 }
 
 #[axum::debug_handler]

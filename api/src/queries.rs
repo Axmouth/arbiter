@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use ts_rs::TS;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 #[derive(Deserialize, TS, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -41,4 +41,16 @@ pub struct PruneRunsQuery {
     /// Delete terminal runs older than this many days (default 30).
     #[ts(optional)]
     pub older_than_days: Option<u32>,
+}
+
+#[derive(Deserialize, TS, ToSchema, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+#[ts(export)]
+pub struct CronPreviewQuery {
+    /// Cron expression: five fields, or six with a leading seconds field.
+    pub expr: String,
+    /// How many upcoming times to return. Defaults to 5, at most 20.
+    #[ts(optional)]
+    pub count: Option<u32>,
 }
