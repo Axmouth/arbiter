@@ -79,6 +79,35 @@ a {
   box-shadow: var(--panel-shadow);
 }
 
+/* Rays fixed to the window instead of to each panel.
+   The same layer is attached to the viewport, so every panel shows the part of one shared
+   light field that lies behind it: neighbouring panels line up into continuous beams, and
+   the beams stay put while panels scroll through them, like light from a fixed source.
+   A second, thinner pair of rays covers the right half of the window, which the first pair
+   never reaches.
+   Left out when reduced motion is requested, since it is movement tied to scrolling. Where
+   a browser does not support a fixed background, the layer falls back to the panel itself,
+   which gives the per-panel placement described above. */
+@media (prefers-reduced-motion: no-preference) {
+  .fg {
+    background:
+      linear-gradient(
+          118deg,
+          transparent 0 863px,
+          var(--sheen) 863px 919px,
+          transparent 919px 949px,
+          var(--sheen) 949px 967px,
+          transparent 967px 1500px,
+          var(--sheen) 1500px 1532px,
+          transparent 1532px 1556px,
+          var(--sheen) 1556px 1566px,
+          transparent 1566px
+        )
+        left 25% top 0 / 4000px 4000px no-repeat fixed,
+      var(--panel-fill);
+  }
+}
+
 .fg::before {
   content: '';
   position: absolute;
