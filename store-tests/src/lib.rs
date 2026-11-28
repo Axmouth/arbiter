@@ -12,8 +12,8 @@ use std::sync::Arc;
 // into scope for `dyn Store`, so only the trait and the data types are imported.
 use arbiter_core::{
     DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
-    MisfirePolicy, ResultStatus, RetryConfig, RunOutcome, RunnerConfig, Store, UserRole,
-    WorkerRecord,
+    MisfirePolicy, ResultStatus, RetryConfig, RunFilter, RunOutcome, RunnerConfig, Store,
+    UserRole, WorkerRecord,
 };
 use chrono::{DateTime, Duration, Utc};
 use futures::future::BoxFuture;
@@ -252,6 +252,18 @@ pub fn cases() -> Vec<Case> {
             name: "after_cursor_direction",
             needs: &[],
             run: |s| Box::pin(listing_after_cursor(s)),
+        },
+        Case {
+            group: "listing",
+            name: "filter_by_state",
+            needs: &[],
+            run: |s| Box::pin(listing_filter_by_state(s)),
+        },
+        Case {
+            group: "listing",
+            name: "count_by_state",
+            needs: &[],
+            run: |s| Box::pin(listing_count_by_state(s)),
         },
         Case {
             group: "worker",
@@ -1256,6 +1268,110 @@ async fn reaper_idempotent(store: StoreRef) {
         0,
         "a second reclaim should be a no-op"
     );
+}
+
+/// Seeds one job with four due runs and drives them to one succeeded, one failed, one
+/// running and one queued. Returns the job id.
+async fn seed_runs_in_each_state(store: &StoreRef) -> Uuid {
+    let job = seed_job(store, Some("* * * * *"), true).await;
+    for i in 0..4 {
+        store
+            .insert_job_run_if_missing(job, Utc::now() - Duration::seconds((i + 1) as i64))
+            .await
+            .expect("insert run");
+    }
+    let worker = seed_worker(store).await;
+    let claimed = store.claim_job_runs(worker, 3).await.expect("claim_job_runs");
+    assert_eq!(claimed.len(), 3);
+    store
+        .finalize_run(
+            claimed[0].id,
+            JobRunState::Succeeded,
+            RunOutcome { status: Some(ResultStatus::Success), ..Default::default() },
+        )
+        .await
+        .expect("finalize succeeded");
+    store
+        .finalize_run(
+            claimed[1].id,
+            JobRunState::Failed,
+            RunOutcome { status: Some(ResultStatus::Failed), ..Default::default() },
+        )
+        .await
+        .expect("finalize failed");
+    job
+}
+
+async fn listing_filter_by_state(store: StoreRef) {
+    let job = seed_runs_in_each_state(&store).await;
+
+    for state in [
+        JobRunState::Queued,
+        JobRunState::Running,
+        JobRunState::Succeeded,
+        JobRunState::Failed,
+    ] {
+        let filter = RunFilter { by_job_id: Some(job), state: Some(state), ..Default::default() };
+        let runs = store.list_runs(&filter, None).await.expect("list_runs");
+        assert_eq!(runs.len(), 1, "exactly one run is {state}");
+        assert_eq!(runs[0].state.to_string(), state.to_string());
+    }
+
+    let cancelled =
+        RunFilter { by_job_id: Some(job), state: Some(JobRunState::Cancelled), ..Default::default() };
+    assert!(
+        store.list_runs(&cancelled, None).await.expect("list_runs").is_empty(),
+        "no run is cancelled"
+    );
+
+    // Without a state the filter covers every run, the same as list_recent_runs.
+    let all = RunFilter { by_job_id: Some(job), ..Default::default() };
+    assert_eq!(store.list_runs(&all, None).await.expect("list_runs").len(), 4);
+    assert_eq!(
+        store
+            .list_recent_runs(None, None, None, Some(job), None, None)
+            .await
+            .expect("list_recent_runs")
+            .len(),
+        4
+    );
+}
+
+async fn listing_count_by_state(store: StoreRef) {
+    let job = seed_runs_in_each_state(&store).await;
+    // A second job, so the job filter has something to leave out.
+    let other = seed_job(&store, Some("* * * * *"), true).await;
+    store
+        .insert_job_run_if_missing(other, Utc::now() - Duration::seconds(1))
+        .await
+        .expect("insert run");
+
+    let of_job = RunFilter { by_job_id: Some(job), ..Default::default() };
+    let counts = store.count_runs(&of_job).await.expect("count_runs");
+    assert_eq!(
+        (counts.queued, counts.running, counts.succeeded, counts.failed, counts.cancelled),
+        (1, 1, 1, 1, 0)
+    );
+    assert_eq!(counts.total(), 4);
+
+    // The filter's own state is ignored: the answer always holds every state.
+    let with_state =
+        RunFilter { by_job_id: Some(job), state: Some(JobRunState::Failed), ..Default::default() };
+    assert_eq!(store.count_runs(&with_state).await.expect("count_runs"), counts);
+
+    // Time bounds apply as they do when listing.
+    let future = RunFilter {
+        by_job_id: Some(job),
+        after: Some(Utc::now() + Duration::seconds(3600)),
+        ..Default::default()
+    };
+    assert_eq!(store.count_runs(&future).await.expect("count_runs").total(), 0);
+
+    // Both jobs belong to the default tenant: its scope sees them, another tenant's does not.
+    let mine = RunFilter { scope: Some(DEFAULT_TENANT_ID), ..Default::default() };
+    assert!(store.count_runs(&mine).await.expect("count_runs").total() >= 5);
+    let foreign = RunFilter { scope: Some(Uuid::new_v4()), ..Default::default() };
+    assert_eq!(store.count_runs(&foreign).await.expect("count_runs").total(), 0);
 }
 
 async fn listing_after_cursor(store: StoreRef) {

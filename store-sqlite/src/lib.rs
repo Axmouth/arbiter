@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use arbiter_core::{
     ApiStore, ArbiterError, BackoffStrategy, ConfigStore, DbEngine, ExecutableConfigSnapshot,
     ExecutableConfigSnapshotMeta, JobRun, JobRunState, JobSpec, JobStore, LogChunk, LogSize,
-    LogStore, LogStream, MisfirePolicy, ResultStatus, Result, RetryConfig, RunOutcome, RunStore,
+    LogStore, LogStream, MisfirePolicy, ResultStatus, Result, RetryConfig, RunCounts, RunFilter,
+    RunOutcome, RunStore,
     RunnerConfig, SecretMeta, SecretStore, Setting, SettingsStore, SharedDbConfig, Store,
     StoredKekShare, StoredKekVersion, StoredNodeKey, StoredSecret, Tenant, TenantStore, User,
     UserRole, WorkerRecord, WorkerStore,
@@ -971,7 +972,13 @@ impl ApiStore for SqliteStore {
         by_worker_id: Option<Uuid>,
         scope: Option<Uuid>,
     ) -> Result<Vec<JobRun>> {
+        let filter = RunFilter { before, after, by_job_id, by_worker_id, state: None, scope };
+        self.list_runs(&filter, limit).await
+    }
+
+    async fn list_runs(&self, filter: &RunFilter, limit: Option<u32>) -> Result<Vec<JobRun>> {
         let limit = limit.map(|l| l as i64);
+        let state = filter.state.map(|s| s.to_string());
         let rows = sqlx::query!(
             r#"SELECT id AS "id!: Uuid", job_id AS "job_id!: Uuid",
                       scheduled_for AS "scheduled_for!: DateTime<Utc>", state AS "state!",
@@ -985,14 +992,16 @@ impl ApiStore for SqliteStore {
                  AND (?3 IS NULL OR scheduled_for < ?3)
                  AND (?4 IS NULL OR scheduled_for > ?4)
                  AND (?6 IS NULL OR job_id IN (SELECT id FROM jobs WHERE tenant_id = ?6))
+                 AND (?7 IS NULL OR state = ?7)
                ORDER BY scheduled_for DESC
                LIMIT (CASE WHEN ?5 IS NULL THEN -1 ELSE ?5 END)"#,
-            by_job_id,
-            by_worker_id,
-            before,
-            after,
+            filter.by_job_id,
+            filter.by_worker_id,
+            filter.before,
+            filter.after,
             limit,
-            scope
+            filter.scope,
+            state
         )
         .fetch_all(&self.pool)
         .await
@@ -1017,6 +1026,34 @@ impl ApiStore for SqliteStore {
                 )
             })
             .collect()
+    }
+
+    async fn count_runs(&self, filter: &RunFilter) -> Result<RunCounts> {
+        let rows = sqlx::query!(
+            r#"SELECT state AS "state!", COUNT(*) AS "count!: i64"
+               FROM job_runs
+               WHERE (?1 IS NULL OR job_id = ?1)
+                 AND (?2 IS NULL OR worker_id = ?2)
+                 AND (?3 IS NULL OR scheduled_for < ?3)
+                 AND (?4 IS NULL OR scheduled_for > ?4)
+                 AND (?5 IS NULL OR job_id IN (SELECT id FROM jobs WHERE tenant_id = ?5))
+               GROUP BY state"#,
+            filter.by_job_id,
+            filter.by_worker_id,
+            filter.before,
+            filter.after,
+            filter.scope
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+
+        let mut counts = RunCounts::default();
+        for row in rows {
+            let state = row.state.parse::<JobRunState>()?;
+            counts.set(state, u32::try_from(row.count).unwrap_or(u32::MAX));
+        }
+        Ok(counts)
     }
 
     async fn get_run(&self, run_id: Uuid, scope: Option<Uuid>) -> Result<Option<JobRun>> {

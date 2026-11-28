@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **136 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **144 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     `FOR UPDATE SKIP LOCKED` claim.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -142,7 +142,8 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 - **Jobs:** `POST/GET /jobs`, `GET /jobs/stream` (SSE change pings), `GET/PUT/DELETE
   /jobs/{id}`, `GET/PUT /jobs/{id}/env`, `POST /jobs/{id}/enable|disable`, `POST
   /jobs/{id}/run`.
-- **Runs:** `GET /runs` (filters `byJobId`/`byWorkerId`, camelCase), `GET /runs/stream` (SSE
+- **Runs:** `GET /runs` (filters `byJobId`/`byWorkerId`/`state`, camelCase), `GET
+  /runs/counts` (runs per state for the same filters, tenant-scoped), `GET /runs/stream` (SSE
   change pings), `GET /runs/{id}`, `GET /runs/{id}/logs` (paginated chunk read),
   `GET /runs/{id}/stream` (SSE multiplexing run state + live log chunks, closes on terminal),
   `POST /runs/{id}/cancel`, `POST /runs/prune`.

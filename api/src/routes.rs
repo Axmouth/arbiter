@@ -17,6 +17,8 @@ use chrono::Timelike;
 use chrono::Utc;
 use arbiter_core::ArbiterError;
 use arbiter_core::MisfirePolicy;
+use arbiter_core::RunCounts;
+use arbiter_core::RunFilter;
 use arbiter_core::Setting;
 use arbiter_core::WorkerRecord;
 use arbiter_core::{JobRun, JobSpec};
@@ -133,8 +135,10 @@ pub async fn list_jobs(
     params(
         ("before" = Option<DateTime<Utc>>, Query, description = "Fetch runs before this timestamp"),
         ("after" = Option<DateTime<Utc>>, Query, description = "Fetch runs after this timestamp"),
-        ("by_job_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs related to this job"),
-        ("by_worker_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs that run on this worker"),
+        ("byJobId" = Option<Uuid>, Query, description = "Fetch runs related to this job"),
+        ("byWorkerId" = Option<Uuid>, Query, description = "Fetch runs that run on this worker"),
+        ("state" = Option<arbiter_core::JobRunState>, Query, description = "Fetch runs in this state"),
+        ("limit" = Option<u32>, Query, description = "Most runs to return"),
     ),
     responses(
         (status = 200, body = ApiResponse<Vec<JobRun>>)
@@ -146,19 +150,51 @@ pub async fn list_runs(
     AuthClaims(claims): AuthClaims,
     ValidatedQuery(params): ValidatedQuery<ListRunsQuery>,
 ) -> Result<ApiResponse<Vec<JobRun>>, StatusCode> {
-    match state
-        .store
-        .list_recent_runs(
-            params.limit,
-            params.before,
-            params.after,
-            params.by_job_id,
-            params.by_worker_id,
-            claims.scope(),
-        )
-        .await
-    {
+    let filter = RunFilter {
+        before: params.before,
+        after: params.after,
+        by_job_id: params.by_job_id,
+        by_worker_id: params.by_worker_id,
+        state: params.state,
+        scope: claims.scope(),
+    };
+    match state.store.list_runs(&filter, params.limit).await {
         Ok(runs) => Ok(ApiResponse::ok(runs, StatusCode::OK)),
+        Err(e) => Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        )),
+    }
+}
+
+/// Number of runs in each state among the runs the filters cover, within the caller's
+/// tenant scope. It lets a page show a figure beside each state filter, and exact totals,
+/// without reading the runs themselves.
+#[utoipa::path(
+    get,
+    path = "/runs/counts",
+    params(RunCountsQuery),
+    responses(
+        (status = 200, body = ApiResponse<RunCounts>)
+    )
+)]
+#[axum::debug_handler]
+pub async fn count_runs(
+    State(state): State<AppState>,
+    AuthClaims(claims): AuthClaims,
+    ValidatedQuery(params): ValidatedQuery<RunCountsQuery>,
+) -> Result<ApiResponse<RunCounts>, StatusCode> {
+    let filter = RunFilter {
+        before: params.before,
+        after: params.after,
+        by_job_id: params.by_job_id,
+        by_worker_id: params.by_worker_id,
+        state: None,
+        scope: claims.scope(),
+    };
+    match state.store.count_runs(&filter).await {
+        Ok(counts) => Ok(ApiResponse::ok(counts, StatusCode::OK)),
         Err(e) => Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "db_error",

@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use arbiter_core::{
     ApiStore, Clock, ConfigStore, DbEngine, JobRun, JobRunState, JobSpec, JobStore, LogChunk,
-    LogSize, LogStore, LogStream, MisfirePolicy, Result, RetryConfig, RunOutcome, RunStore,
+    LogSize, LogStore, LogStream, MisfirePolicy, Result, RetryConfig, RunCounts, RunFilter,
+    RunOutcome, RunStore,
     RunnerConfig, RuntimeDefaults, RuntimeSettings, SecretMeta, SecretStore, Setting, SettingsStore,
     SharedDbConfig, Store, StoredKekShare, StoredKekVersion, StoredNodeKey, StoredSecret, Tenant,
     TenantStore, User, UserRole, WorkerConfig, WorkerRecord, WorkerStore,
@@ -185,6 +186,12 @@ impl ApiStore for MockStore {
         _: Option<Uuid>,
         _: Option<Uuid>,
     ) -> Result<Vec<JobRun>> {
+        unimplemented!()
+    }
+    async fn list_runs(&self, _: &RunFilter, _: Option<u32>) -> Result<Vec<JobRun>> {
+        unimplemented!()
+    }
+    async fn count_runs(&self, _: &RunFilter) -> Result<RunCounts> {
         unimplemented!()
     }
     async fn get_run(&self, _: Uuid, _: Option<Uuid>) -> Result<Option<JobRun>> {

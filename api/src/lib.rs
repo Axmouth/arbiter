@@ -71,6 +71,7 @@ pub fn api_router_v1(keys: JwtKeys) -> OpenApiRouter<AppState> {
         .routes(routes!(disable_job))
         .routes(routes!(run_job_now))
         .routes(routes!(list_runs))
+        .routes(routes!(count_runs))
         .route("/runs/stream", axum::routing::get(runs_stream))
         .routes(routes!(get_run))
         .routes(routes!(get_run_logs))

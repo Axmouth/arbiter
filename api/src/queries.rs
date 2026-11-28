@@ -1,3 +1,4 @@
+use arbiter_core::JobRunState;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use ts_rs::TS;
@@ -15,8 +16,32 @@ pub struct ListRunsQuery {
     pub by_job_id: Option<uuid::Uuid>,
     #[ts(optional)]
     pub by_worker_id: Option<uuid::Uuid>,
+    /// Only runs in this state.
+    #[ts(optional)]
+    pub state: Option<JobRunState>,
     #[ts(optional)]
     pub limit: Option<u32>,
+}
+
+/// Which runs to count. The same filters as `ListRunsQuery`, without `state` and `limit`:
+/// the answer holds a figure for every state.
+#[derive(Deserialize, TS, ToSchema, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+#[ts(export)]
+pub struct RunCountsQuery {
+    /// Only runs scheduled before this time.
+    #[ts(optional)]
+    pub before: Option<DateTime<Utc>>,
+    /// Only runs scheduled after this time.
+    #[ts(optional)]
+    pub after: Option<DateTime<Utc>>,
+    /// Only runs of this job.
+    #[ts(optional)]
+    pub by_job_id: Option<uuid::Uuid>,
+    /// Only runs executed by this worker.
+    #[ts(optional)]
+    pub by_worker_id: Option<uuid::Uuid>,
 }
 
 /// Paginated read of a run's log chunks. `after` reads forward from a cursor (catch up to
