@@ -2,8 +2,10 @@
   import Board, { type Camera } from './components/Board.svelte'
   import Header, { type Section } from './components/Header.svelte'
   import { matchRoute, router } from './lib/router.svelte'
+  import DashboardPage from './pages/DashboardPage.svelte'
   import LoginPage from './pages/LoginPage.svelte'
   import NotFoundPage from './pages/NotFoundPage.svelte'
+  import WorkersPage from './pages/WorkersPage.svelte'
 
   type View =
     | { page: 'dashboard' | 'jobs' | 'job-new' | 'runs' | 'workers' | 'api' | 'login' | 'not-found' }
@@ -68,7 +70,7 @@
   <div class="band" class:tall={view.page === 'dashboard'} aria-hidden="true"></div>
   <main class="wrap">
     {#if view.page === 'dashboard'}
-      <NotFoundPage />
+      <DashboardPage />
     {:else if view.page === 'jobs'}
       <NotFoundPage />
     {:else if view.page === 'job-new'}
@@ -82,7 +84,7 @@
     {:else if view.page === 'run'}
       <NotFoundPage />
     {:else if view.page === 'workers'}
-      <NotFoundPage />
+      <WorkersPage />
     {:else if view.page === 'api'}
       <NotFoundPage />
     {:else}
