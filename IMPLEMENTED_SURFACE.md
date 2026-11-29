@@ -179,7 +179,11 @@ types, env vars, retry settings, schedule preview, DB-config picker), Runs (job,
 state filters in the address, a count per state, load-more), run page (live output over the per-run SSE; long logs
 collapsed to their start and end, the middle paged in on request), Workers, Sign in, and an
 API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
-Not there yet: Secrets, DbConfigs, Tenants, Users, Keyholders. See its README.
+A Settings section holds the administration pages, each a list beside the form that adds to
+it: Connections (the DB configs; the password picks a secret or creates one in place),
+Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
+key with live progress). Tabs and forms are offered by role and scope, as the server
+enforces them. It now covers every page of the React interface. See its README.
 
 ## Testing
 

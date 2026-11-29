@@ -366,8 +366,10 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 ## 9. UI (no changes yet; queued)
 
 - `[WIP]` Svelte interface (`web-ui-svelte/`, see IMPLEMENTED_SURFACE.md). Open items:
-  `[PLANNED]` the admin pages the React UI has (Secrets, DbConfigs with inline secret
-  creation, Tenants, Users, Keyholders with rotation progress);
+  `[DONE]` the admin pages the React UI has, under one Settings section (Connections with
+  inline secret creation, Secrets, Users, Tenants, Keyholders with rotation progress).
+  Checked on a single node as a system admin; the views of tenant admins, operators and
+  viewers, and rotation progress across several nodes, have not been exercised;
   `[DONE]` filter runs by state with a count per state (`state` on `GET /runs`, plus
   `GET /runs/counts`; both stores, two conformance cases), which also gives the Overview
   exact totals;

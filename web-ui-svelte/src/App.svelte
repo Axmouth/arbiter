@@ -12,6 +12,7 @@
   import RunPage from './pages/RunPage.svelte'
   import RunsPage from './pages/RunsPage.svelte'
   import ConnectionsPage from './pages/settings/ConnectionsPage.svelte'
+  import KeyholdersPage from './pages/settings/KeyholdersPage.svelte'
   import SecretsPage from './pages/settings/SecretsPage.svelte'
   import TenantsPage from './pages/settings/TenantsPage.svelte'
   import UsersPage from './pages/settings/UsersPage.svelte'
@@ -129,7 +130,7 @@
     {:else if view.page === 'tenants'}
       <TenantsPage />
     {:else if view.page === 'keyholders'}
-      <NotFoundPage />
+      <KeyholdersPage />
     {:else if view.page === 'api'}
       <ApiDocsPage />
     {:else}

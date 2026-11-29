@@ -33,10 +33,12 @@ files to `dist`.
 | `/runs/{id}` | One run: live output, structured result and error, configuration at run time |
 | `/workers` | Worker list |
 | `/reference` | API reference, generated from the server's OpenAPI description |
+| `/settings/connections` | Stored database connections, which database jobs pick from |
+| `/settings/secrets` | Secrets: add, replace, delete. Values are never shown |
+| `/settings/users` | Users and their roles (admins) |
+| `/settings/tenants` | Tenants (admins) |
+| `/settings/keyholders` | Nodes that hold the encryption key, and replacing that key (system admins) |
 | `/login` | Sign in |
-
-Not built yet: Secrets, DB configs, Tenants, Users, Keyholders. Use the React interface for
-those.
 
 ## Shape of the app
 
@@ -64,8 +66,10 @@ those.
 
 - The job list finds each job's last run among the newest 500 runs, then asks once per job
   for any job not among them.
-- A database job picks from stored connections, but connections are created in the React
-  interface.
+- The Settings pages were checked as a system admin on a single node. What tenant admins,
+  operators and viewers see, and the progress of a key replacement across several nodes,
+  have not been exercised.
+- The runtime settings the API exposes (`/settings`) have no page yet, in either interface.
 - A job can be started by hand only while it is enabled, because workers skip runs of
   disabled jobs. New jobs are created disabled.
 - A run can be cancelled only while it is queued.
