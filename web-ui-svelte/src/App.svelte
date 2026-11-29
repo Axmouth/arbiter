@@ -13,6 +13,8 @@
   import RunsPage from './pages/RunsPage.svelte'
   import ConnectionsPage from './pages/settings/ConnectionsPage.svelte'
   import SecretsPage from './pages/settings/SecretsPage.svelte'
+  import TenantsPage from './pages/settings/TenantsPage.svelte'
+  import UsersPage from './pages/settings/UsersPage.svelte'
   import WorkersPage from './pages/WorkersPage.svelte'
 
   type View =
@@ -123,9 +125,9 @@
     {:else if view.page === 'secrets'}
       <SecretsPage />
     {:else if view.page === 'users'}
-      <NotFoundPage />
+      <UsersPage />
     {:else if view.page === 'tenants'}
-      <NotFoundPage />
+      <TenantsPage />
     {:else if view.page === 'keyholders'}
       <NotFoundPage />
     {:else if view.page === 'api'}
