@@ -54,7 +54,7 @@ Postgres is the only implemented backend today.
 
 ## Getting started
 
-You'll need Rust, Node 20+ (or 22+), and Docker (for Postgres).
+You'll need Rust, Node 20.19+ or 22.13+, and Docker (for Postgres).
 
 The fastest path is the dev script — it starts Postgres in Docker, builds the web UI
 into `ui_dist`, and runs an all-in-one node:

@@ -186,7 +186,8 @@ enforces them. See its README.
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker
   full-flow (incl. retry + secret resolution) and live PG-gated DB-runner tests.
-- CI + Dockerfile (ghcr).
+- CI (Rust lint, tests and release build; a type-check and build of the web UI) +
+  Dockerfile (ghcr).
 
 ## Not yet (pointers)
 
