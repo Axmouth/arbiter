@@ -2,5 +2,7 @@ target/
 .git/
 **/node_modules/
 web-ui/
+web-ui-svelte/
+ui_dist/
 *.log
 *.db

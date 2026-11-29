@@ -377,8 +377,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   runs plus one lookup per job that is not among them;
   `[DONE]` `DESIGN.md` rewritten for its design language, which replaces Calm
   Infrastructure;
-  `[PLANNED]` decide whether it replaces `web-ui`, and if so build it into `ui_dist` and move
-  the ts-rs export target;
+  `[DONE]` it is the interface a node serves: its build goes to `ui_dist`, which is no
+  longer tracked because the build carries font files;
+  `[PLANNED]` move the ts-rs export target out of `web-ui` and remove the React app;
   `[PLANNED]` a designed narrow-screen layout.
 - `[PLANNED]` Live log streaming view + run detail.
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
@@ -450,7 +451,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   route exists). (Note: an API `/health` route already exists; wire the Docker
   healthcheck to it.)
 - `[PLANNED]` A tag/release workflow (publish versioned images/binaries on git tags).
-- `[PLANNED]` Build and embed the web-ui SPA into the `arbiter-node` image.
+- `[PLANNED]` Build and embed the web-ui SPA into the `arbiter-node` image. The image
+  carries only the binary, and `ui_dist` is not in the repository, so a container has no
+  interface until the Dockerfile gains a Node build stage that produces it.
 
 ## 11. Schema (`docker/init/000_schema.sql`)
 

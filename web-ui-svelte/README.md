@@ -1,8 +1,7 @@
-# Arbiter web UI (Svelte)
+# Arbiter web UI
 
-A second implementation of the Arbiter web interface, in Svelte, built beside the React app
-in `web-ui` so the two can be compared before one replaces the other. It is experimental:
-the node does not serve it, and it does not yet cover the administration pages.
+The Arbiter web interface, in Svelte. A node running the `api` role serves its production
+build.
 
 ## Running it
 
@@ -10,7 +9,7 @@ Start a node first (`./dev.sh --skip-ui` from the repository root starts Postgre
 all-in-one node on port 8080). Then:
 
 ```
-npm install
+npm ci
 npm run dev
 ```
 
@@ -19,7 +18,8 @@ the Swagger UI and the server-sent event streams on to the node. Sign in with th
 account from the node's config.
 
 `npm run check` type-checks the code and templates. `npm run build` writes the production
-files to `dist`.
+files to `ui_dist` at the repository root, the folder a node serves. That folder is build
+output and is not kept in git, so a fresh checkout has to build it once (`./dev.sh` does).
 
 ## Pages
 
@@ -59,8 +59,9 @@ files to `dist`.
   and light themes; the other files style shared parts and single pages. Components have no
   `<style>` blocks of their own: the board forces global rules anyway (see `tokens.css`), and
   one place for styles is easier to follow than two.
-- Fonts come from `@fontsource-variable` packages. They are downloaded by `npm install`, with
-  versions and checksums pinned in `package-lock.json`, and are not committed.
+- Fonts come from `@fontsource-variable` packages. They are downloaded by `npm ci`, with
+  versions and checksums pinned in `package-lock.json`, and are not committed. The build
+  copies the font files into `ui_dist`, which is one reason that folder is not tracked.
 
 ## Known gaps
 
@@ -69,7 +70,7 @@ files to `dist`.
 - The Settings pages were checked as a system admin on a single node. What tenant admins,
   operators and viewers see, and the progress of a key replacement across several nodes,
   have not been exercised.
-- The runtime settings the API exposes (`/settings`) have no page yet, in either interface.
+- The runtime settings the API exposes (`/settings`) have no page yet.
 - A job can be started by hand only while it is enabled, because workers skip runs of
   disabled jobs. New jobs are created disabled.
 - A run can be cancelled only while it is queued.

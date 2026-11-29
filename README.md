@@ -56,8 +56,8 @@ Postgres is the only implemented backend today.
 
 You'll need Rust, Node 20+ (or 22+), and Docker (for Postgres).
 
-The fastest path is the dev script — it starts Postgres in Docker, builds the web UI,
-and runs an all-in-one node:
+The fastest path is the dev script — it starts Postgres in Docker, builds the web UI
+into `ui_dist`, and runs an all-in-one node:
 
 ```bash
 ./dev.sh                 # then open http://localhost:8080, log in admin / admin
@@ -68,6 +68,9 @@ ARBITER_API_PORT=8090 ./dev.sh   # if 8080 is taken
 Or run the pieces yourself against your own Postgres:
 
 ```bash
+# build the web UI once; the node serves it from ui_dist, which is not in the repository
+(cd web-ui-svelte && npm ci && npm run build)
+
 # an all-in-one node: API + scheduler + worker (default roles)
 cargo run -p arbiter-node
 ```
@@ -88,12 +91,12 @@ as you like — they share the queue, and only one scheduler is active at any mo
 For UI development with hot reload:
 
 ```bash
-cd web-ui
-npm install
+cd web-ui-svelte
+npm ci
 npm run dev
 ```
 
-That serves the dashboard on `:5173`, talking to the Rust API.
+That serves the interface on `:5173`, talking to the Rust API.
 
 ## Configuration
 

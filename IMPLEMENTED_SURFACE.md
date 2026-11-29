@@ -163,27 +163,23 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 
 ## Web UI
 
-React + Tailwind (TanStack Router/Query), ts-rs bindings, built into tracked `ui_dist/` and
-served by the api role. Pages: Home, Login, Jobs, JobDetail, Runs (grouped-by-job +
-load-more), RunDetail, Workers, Secrets, DbConfigs, Tenants, Users, Keyholders (approve /
-revoke / evict + live rotation progress). Job form covers all six runner types with a
-key/value env editor. The DB-config password uses `SecretRefPicker`, which selects an
-existing `secret:<name>` reference or creates a new secret inline (shared `useCreateSecret`)
-without leaving the form.
-
-**Second interface, Experimental:** `web-ui-svelte/` is a Svelte 5 + Vite rewrite of the
-interface in the design language of `DESIGN.md` (glass panels over an isometric circuit-board
-background, dark and lavender light themes). It is not built into `ui_dist` and the api role does not serve it; run it with
-`npm run dev` against a local node. Pages: Overview, Jobs, job page, job form (all six runner
-types, env vars, retry settings, schedule preview, DB-config picker), Runs (job, time and
-state filters in the address, a count per state, load-more), run page (live output over the per-run SSE; long logs
-collapsed to their start and end, the middle paged in on request), Workers, Sign in, and an
+Svelte 5 + Vite in `web-ui-svelte/`, with ts-rs bindings for the API types, in the design
+language of `DESIGN.md` (glass panels over an isometric circuit-board background, dark and
+lavender light themes). `npm run build` writes it to `ui_dist/`, which the api role serves.
+`ui_dist/` is build output and is not tracked: `./dev.sh` builds it, and a node started
+without it serves the API but no interface. Pages: Overview, Jobs, job page, job form (all
+six runner types, env vars, retry settings, schedule preview, DB-config picker), Runs (job,
+time and state filters in the address, a count per state, load-more), run page (live output
+over the per-run SSE; long logs collapsed to their start and end, the middle paged in on
+request), Workers, Sign in, and an
 API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
 A Settings section holds the administration pages, each a list beside the form that adds to
 it: Connections (the DB configs; the password picks a secret or creates one in place),
 Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
 key with live progress). Tabs and forms are offered by role and scope, as the server
-enforces them. It now covers every page of the React interface. See its README.
+enforces them. See its README.
+
+The earlier React interface in `web-ui/` is no longer built or served.
 
 ## Testing
 
