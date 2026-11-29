@@ -310,8 +310,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   re-wrap for very large secret sets; survey other SSE-worthy endpoints (run/job live status,
   worker liveness) now that the convention exists.
 - `[WIP]` Broaden SSE (started). `[DONE]` reusable `change_stream` helper (api `sse.rs`) +
-  `useChangeStream` hook (the React web-ui; `polled` in `src/lib/poll.svelte.ts` does this
-  job in the Svelte one) + dashboard runs feed: `GET /api/v1/runs/stream` pings on
+  `useChangeStream` hook (the React interface; `polled` in `web-ui/src/lib/poll.svelte.ts`
+  does this job in the Svelte one) + dashboard runs feed: `GET /api/v1/runs/stream` pings on
   the `arbiter_runs` notify channel; RunsPage and JobDetail history invalidate `['runs']` on
   ping and dropped their fixed polls (RunsPage defaults to Live, poll selector kept as an
   optional override). Verified live (connect ping + a second ping on run-now).
@@ -366,7 +366,7 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 
 ## 9. UI (no changes yet; queued)
 
-- `[WIP]` Svelte interface (`web-ui-svelte/`, see IMPLEMENTED_SURFACE.md). Open items:
+- `[WIP]` Svelte interface (`web-ui/`, see IMPLEMENTED_SURFACE.md). Open items:
   `[DONE]` the admin pages the React UI has, under one Settings section (Connections with
   inline secret creation, Secrets, Users, Tenants, Keyholders with rotation progress).
   Checked on a single node as a system admin; the views of tenant admins, operators and
@@ -380,8 +380,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   Infrastructure;
   `[DONE]` it is the interface a node serves: its build goes to `ui_dist`, which is no
   longer tracked because the build carries font files;
-  `[DONE]` the React app in `web-ui` is removed, and ts-rs exports into
-  `web-ui-svelte/src/backend-types`;
+  `[DONE]` the React app is removed. The Svelte app took over its folder, `web-ui`, and
+  ts-rs exports into `web-ui/src/backend-types`;
   `[PLANNED]` a designed narrow-screen layout.
 - `[PLANNED]` Live log streaming view + run detail.
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
@@ -395,17 +395,17 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   accumulating pages) keeps every shown run's state live under polling. `[PLANNED]` true
   incremental polling (fetch only new/changed) needs an `updated_at` cursor on runs - the
   current `scheduled_for` cursor would miss state changes to already-shown runs.
-- `[DONE]` Tenant management UI (`web-ui-svelte` `/settings/tenants`, shown to admins): list tenants;
+- `[DONE]` Tenant management UI (`web-ui` `/settings/tenants`, shown to admins): list tenants;
   system admins create them. `[PLANNED]` Tenant context/picker (needs a backend
   scope-override; today listings derive scope from the JWT only).
-- `[DONE]` Users dashboard for the admin role (`web-ui-svelte` `/settings/users`, shown to
+- `[DONE]` Users dashboard for the admin role (`web-ui` `/settings/users`, shown to
   admins): list,
   create (with role + tenant for system admins), edit (username/password/role), delete
   (self-delete guarded). Tenant is fixed after creation.
-- `[DONE]` Shared DB-config UI (`web-ui-svelte` `/settings/connections`): create/edit/delete pgsql/mysql
+- `[DONE]` Shared DB-config UI (`web-ui` `/settings/connections`): create/edit/delete pgsql/mysql
   configs; the password field picks an existing secret (stored as a `secret:<name>` ref).
 - `[DONE]` Inline secret creation for the DB-config password: the password field of the
-  connection form (`web-ui-svelte/src/pages/settings/ConnectionsPage.svelte`) selects an
+  connection form (`web-ui/src/pages/settings/ConnectionsPage.svelte`) selects an
   existing `secret:<name>` ref or offers "New secret...", which reveals name/value inputs,
   creates the secret in place (one `POST /secrets`) and selects the new ref. No more
   page-hopping.
@@ -419,9 +419,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   action (§3).
 - `[PLANNED]` Same-name job warning on create/edit. The React job form warned inline and
   confirmed before saving a duplicate name; the Svelte form does not.
-- `[DONE]` The React interface was removed with `web-ui`, and with it the work recorded
-  here against it: its lint cleanup, and the polish pass toward the "Calm Infrastructure"
-  design language. `DESIGN.md` describes the language that replaced that one.
+- `[DONE]` The React interface was removed, and with it the work recorded here against
+  it: its lint cleanup, and the polish pass toward the "Calm Infrastructure" design
+  language. `DESIGN.md` describes the language that replaced that one.
 - `[BUG]` Keyholders KEK-rotate caused a brief UI flash (the rotation panel / table was
   "pushed down for a moment then back"). Reported on the React Keyholders page, which is
   gone. The Svelte page is a separate implementation and has not been checked for the same

@@ -163,7 +163,7 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 
 ## Web UI
 
-Svelte 5 + Vite in `web-ui-svelte/`, with ts-rs bindings for the API types, in the design
+Svelte 5 + Vite in `web-ui/`, with ts-rs bindings for the API types, in the design
 language of `DESIGN.md` (glass panels over an isometric circuit-board background, dark and
 lavender light themes). `npm run build` writes it to `ui_dist/`, which the api role serves.
 `ui_dist/` is build output and is not tracked: `./dev.sh` builds it, and a node started

@@ -29,7 +29,7 @@ Arbiter is split into a handful of crates:
 - **`arbiter-core`** — the domain model, the cron logic (`croner`), and the `Store`
   trait everything is built on.
 - **`arbiter-store-pg`** — the Postgres implementation of `Store`.
-- **`web-ui-svelte`** — the web interface, a Svelte app that talks to the JSON API. Its
+- **`web-ui`** — the web interface, a Svelte app that talks to the JSON API. Its
   API types are generated from the Rust structs with `ts-rs`, so the API and UI don't
   drift apart.
 
@@ -69,7 +69,7 @@ Or run the pieces yourself against your own Postgres:
 
 ```bash
 # build the web UI once; the node serves it from ui_dist, which is not in the repository
-(cd web-ui-svelte && npm ci && npm run build)
+(cd web-ui && npm ci && npm run build)
 
 # an all-in-one node: API + scheduler + worker (default roles)
 cargo run -p arbiter-node
@@ -91,7 +91,7 @@ as you like — they share the queue, and only one scheduler is active at any mo
 For UI development with hot reload:
 
 ```bash
-cd web-ui-svelte
+cd web-ui
 npm ci
 npm run dev
 ```

@@ -4,7 +4,7 @@ The visual language of arbiter's interface. It replaces the earlier "Calm Infras
 language (graphite surfaces, borders over shadows, no parallax), which this file used to
 describe.
 
-**Where it applies.** The interface in `web-ui-svelte/`, which is the only one.
+**Where it applies.** The interface in `web-ui/`, which is the only one.
 
 ## The idea
 
@@ -45,7 +45,7 @@ enough to read tables on for hours.
 
 ## Color
 
-All color comes from custom properties in `web-ui-svelte/src/theme/tokens.css`. A theme is
+All color comes from custom properties in `web-ui/src/theme/tokens.css`. A theme is
 one block of values there, chosen by `data-theme` on the root element. Components and
 stylesheets reference the properties and never a raw color. The board's colors are
 properties too, because the board repeats one drawing through svg `<use>`, and those copies

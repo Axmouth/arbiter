@@ -6,7 +6,7 @@
 #   ./dev.sh             # build the UI and run the node
 #   ./dev.sh --skip-ui   # reuse the existing ui_dist (faster restarts)
 #
-# For UI hot reload instead, run `cd web-ui-svelte && npm run dev` (serves :5173 against
+# For UI hot reload instead, run `cd web-ui && npm run dev` (serves :5173 against
 # this API) in a second terminal.
 
 set -euo pipefail
@@ -66,7 +66,7 @@ fi
 
 if [ "$SKIP_UI" -eq 0 ]; then
   step "Building the web UI into ui_dist"
-  pushd web-ui-svelte >/dev/null
+  pushd web-ui >/dev/null
   if [ ! -d node_modules ]; then
     npm ci
   fi
