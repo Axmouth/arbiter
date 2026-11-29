@@ -3,7 +3,7 @@
 A distributed job scheduler written in Rust. You define jobs with cron schedules, and
 a pool of workers picks up the due runs and executes them — shell commands today, with
 HTTP, database, and script runners on the way. There's a REST API (with OpenAPI docs)
-and a React dashboard for managing jobs and watching runs go by.
+and a web interface for managing jobs and watching runs go by.
 
 It's inspired by Cronicle, Quartz, and the scheduling side of StackStorm/Temporal, but
 it's a from-scratch implementation aimed at being small, predictable, and easy to run.
@@ -29,8 +29,8 @@ Arbiter is split into a handful of crates:
 - **`arbiter-core`** — the domain model, the cron logic (`croner`), and the `Store`
   trait everything is built on.
 - **`arbiter-store-pg`** — the Postgres implementation of `Store`.
-- **`web-ui`** — a React + Tailwind dashboard (TanStack Router/Query). The frontend
-  types are generated from the Rust structs with `ts-rs`, so the API and UI don't
+- **`web-ui-svelte`** — the web interface, a Svelte app that talks to the JSON API. Its
+  API types are generated from the Rust structs with `ts-rs`, so the API and UI don't
   drift apart.
 
 A run moves through `queued -> running -> succeeded | failed | cancelled`. Jobs and

@@ -4,8 +4,7 @@ The visual language of arbiter's interface. It replaces the earlier "Calm Infras
 language (graphite surfaces, borders over shadows, no parallax), which this file used to
 describe.
 
-**Where it applies.** The Svelte interface in `web-ui-svelte/` is built in this language. The
-React interface in `web-ui/` still shows the earlier look and is not being restyled.
+**Where it applies.** The interface in `web-ui-svelte/`, which is the only one.
 
 ## The idea
 

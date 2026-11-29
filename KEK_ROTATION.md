@@ -119,4 +119,5 @@ cannot un-see a key it already loaded, so you change the lock instead.
 - `api/src/secrets.rs`: `rotate_kek`, `rotation_status`, `rotation_stream` (SSE).
 - `api/src/nodes.rs`: approve / revoke / evict.
 - `node/src/main.rs`: the per-node KEK upkeep task (reconcile + refresh + drive).
-- `web-ui/src/pages/NodeKeysPage.tsx`: the Keyholders page and live progress bars.
+- `web-ui-svelte/src/pages/settings/KeyholdersPage.svelte`: the Keyholders page and live
+  progress bars.

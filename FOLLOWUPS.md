@@ -310,7 +310,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   re-wrap for very large secret sets; survey other SSE-worthy endpoints (run/job live status,
   worker liveness) now that the convention exists.
 - `[WIP]` Broaden SSE (started). `[DONE]` reusable `change_stream` helper (api `sse.rs`) +
-  `useChangeStream` hook (web-ui) + dashboard runs feed: `GET /api/v1/runs/stream` pings on
+  `useChangeStream` hook (the React web-ui; `polled` in `src/lib/poll.svelte.ts` does this
+  job in the Svelte one) + dashboard runs feed: `GET /api/v1/runs/stream` pings on
   the `arbiter_runs` notify channel; RunsPage and JobDetail history invalidate `['runs']` on
   ping and dropped their fixed polls (RunsPage defaults to Live, poll selector kept as an
   optional override). Verified live (connect ping + a second ping on run-now).
@@ -379,7 +380,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   Infrastructure;
   `[DONE]` it is the interface a node serves: its build goes to `ui_dist`, which is no
   longer tracked because the build carries font files;
-  `[PLANNED]` move the ts-rs export target out of `web-ui` and remove the React app;
+  `[DONE]` the React app in `web-ui` is removed, and ts-rs exports into
+  `web-ui-svelte/src/backend-types`;
   `[PLANNED]` a designed narrow-screen layout.
 - `[PLANNED]` Live log streaming view + run detail.
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
@@ -393,53 +395,37 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   accumulating pages) keeps every shown run's state live under polling. `[PLANNED]` true
   incremental polling (fetch only new/changed) needs an `updated_at` cursor on runs - the
   current `scheduled_for` cursor would miss state changes to already-shown runs.
-- `[DONE]` Tenant management UI (`web-ui` `/tenants`, admin-only nav): list tenants;
+- `[DONE]` Tenant management UI (`web-ui-svelte` `/settings/tenants`, shown to admins): list tenants;
   system admins create them. `[PLANNED]` Tenant context/picker (needs a backend
   scope-override; today listings derive scope from the JWT only).
-- `[DONE]` Users dashboard for the admin role (`web-ui` `/users`, admin-only nav): list,
+- `[DONE]` Users dashboard for the admin role (`web-ui-svelte` `/settings/users`, shown to
+  admins): list,
   create (with role + tenant for system admins), edit (username/password/role), delete
   (self-delete guarded). Tenant is fixed after creation.
-- `[DONE]` Shared DB-config UI (`web-ui` `/db-configs`): create/edit/delete pgsql/mysql
+- `[DONE]` Shared DB-config UI (`web-ui-svelte` `/settings/connections`): create/edit/delete pgsql/mysql
   configs; the password field picks an existing secret (stored as a `secret:<name>` ref).
-- `[DONE]` Inline secret creation for the DB-config password: `SecretRefPicker`
-  (`web-ui/src/components/SecretRefPicker.tsx`) selects an existing `secret:<name>` ref or
-  offers "+ New secret", which reveals name/value inputs and creates it in place (one
-  `POST /secrets` via the shared `useCreateSecret` hook) then selects the new ref. No more
-  page-hopping. The Secrets page create form writes through the same hook.
+- `[DONE]` Inline secret creation for the DB-config password: the password field of the
+  connection form (`web-ui-svelte/src/pages/settings/ConnectionsPage.svelte`) selects an
+  existing `secret:<name>` ref or offers "New secret...", which reveals name/value inputs,
+  creates the secret in place (one `POST /secrets`) and selects the new ref. No more
+  page-hopping.
   `[PLANNED]` Extend the same inline-create affordance to job env `secret:<name>` values
   (the env key/value editor is freeform today, so a secret-aware value field is the remaining
   surface).
-- `[DONE]` Job runner-config UI: JobForm covers all six runner types (shell/http/pgsql/
+- `[DONE]` Job runner-config UI: the job form covers all six runner types (shell/http/pgsql/
   mysql/python/node) with per-type fields, a key/value env editor (values may be
-  `secret:<name>`), and the db runners pick a shared DB config. The job slide-over is the
-  wide variant; the form is sectioned (Schedule/Runner/Environment/Execution). JobDetail
+  `secret:<name>`), retry settings, and the db runners pick a shared DB config. The job page
   renders the runner per-type and the env. `[PLANNED]` SSH configs and a "test config"
-  action (§3); a richer retry editor (form sends no retry override yet).
-- `[DONE]` Same-name job warning on create/edit (JobForm warns inline and confirms before
-  saving a duplicate name).
-- `[DONE]` Lint cleanup: removed all `eslint-disable` comments. `router` (was a dead
-  `AppRouter` + a flagged const) is now just the exported router; `useAuth`/the auth context
-  moved to `auth/useAuth.ts` so `AuthContext.tsx` exports only the provider; `WorkersPage`
-  uses a ticking `now` state instead of `Date.now()` in render. `eslint .` is clean.
-- `[WIP]` UI polish pass on the React interface toward the "Calm Infrastructure" design
-  language. That language has since been replaced (see `DESIGN.md`), so this item is
-  historical and only matters while the React interface is kept.
-  `[DONE]` theme foundation: retuned the CSS-variable palette to graphite-dark-by-default
-  (dusty indigo accent) with a warm parchment + copper light mode under `[data-theme='light']`,
-  a slightly smaller/crisp type base (15px body), and a calmer running-pulse. All pages inherit
-  it via the existing `bg-(--bg-...)` token contract; antd ConfigProvider aligned to the accent
-  + 8px radius. `[DONE]` density pass: tighter control padding, 14px body, smaller headings,
-  borders over shadows, logo background removed. `[PLANNED]` continue toward the primary style
-  reference https://fibril.sh/ (its restraint, density, spacing rhythm, type sizing). Remaining
-  noted ideas: consistent 8-10px radius, quieter buttons, denser tables.
-- `[BUG]` Keyholders KEK-rotate causes a brief UI flash (the rotation panel / table is "pushed
-  down for a moment then back"). Tried: debounced SSE invalidation + `keepPreviousData`, and
-  driving the rotate feedback from the POST result (sticky "done" message) instead of only the
-  SSE stream. User confirms it still flashes after a fresh bundle (no-cache header verified, so
-  not stale cache). Next leads: it is NodeKeysPage-specific on rotate, so suspect the
-  `['node-keys']` and/or `['rotation-status']` refetch on invalidate, the `useRotationStream`
-  EventSource reopening on `watchKey` bump, or `RotationProgress` mounting/unmounting. Diagnose
-  with Chrome paint-flashing / React DevTools highlight-updates to see which element repaints.
+  action (§3).
+- `[PLANNED]` Same-name job warning on create/edit. The React job form warned inline and
+  confirmed before saving a duplicate name; the Svelte form does not.
+- `[DONE]` The React interface was removed with `web-ui`, and with it the work recorded
+  here against it: its lint cleanup, and the polish pass toward the "Calm Infrastructure"
+  design language. `DESIGN.md` describes the language that replaced that one.
+- `[BUG]` Keyholders KEK-rotate caused a brief UI flash (the rotation panel / table was
+  "pushed down for a moment then back"). Reported on the React Keyholders page, which is
+  gone. The Svelte page is a separate implementation and has not been checked for the same
+  flash; close this once it has.
 - `[IDEA]` Notifications, webhooks, triggers, sensors: see `NOTIFICATIONS.md`. Conclusion:
   outbound webhooks are just an event-triggered HTTP run, inbound webhooks are a trigger
   source (defer to workflows), and the real feature is an event layer + per-tenant alert

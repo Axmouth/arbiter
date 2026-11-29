@@ -179,8 +179,6 @@ Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the e
 key with live progress). Tabs and forms are offered by role and scope, as the server
 enforces them. See its README.
 
-The earlier React interface in `web-ui/` is no longer built or served.
-
 ## Testing
 
 - `arbiter-store-tests`: 144 backend conformance cases (both backends).

@@ -52,9 +52,9 @@ output and is not kept in git, so a fresh checkout has to build it once (`./dev.
   follows `/runs/{id}/stream` for the run's state and new output.
 - Run output is read as the numbered chunks the server stores (`src/lib/runlog.svelte.ts`).
   A long log loads only its start and end; the middle is fetched when the reader asks.
-- API types come from `web-ui/src/backend-types`, which ts-rs generates from the Rust code
-  (`cargo test export_bindings`). `src/lib/types.ts` re-exports the ones used here. They need
-  a new home if `web-ui` is removed.
+- API types live in `src/backend-types`, which ts-rs generates from the Rust code
+  (`cargo test export_bindings`, run from the repository root). Nothing there is edited by
+  hand. `src/lib/types.ts` re-exports the ones the app uses.
 - The look lives in plain CSS under `src/theme`. `tokens.css` holds every color for the dark
   and light themes; the other files style shared parts and single pages. Components have no
   `<style>` blocks of their own: the board forces global rules anyway (see `tokens.css`), and
