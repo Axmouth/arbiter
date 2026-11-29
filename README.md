@@ -3,7 +3,7 @@
 A distributed job scheduler written in Rust. You define jobs with cron schedules, and
 a pool of workers picks up the due runs and executes them — shell commands today, with
 HTTP, database, and script runners on the way. There's a REST API (with OpenAPI docs)
-and a React dashboard for managing jobs and watching runs go by.
+and a web interface for managing jobs and watching runs go by.
 
 It's inspired by Cronicle, Quartz, and the scheduling side of StackStorm/Temporal, but
 it's a from-scratch implementation aimed at being small, predictable, and easy to run.
@@ -29,8 +29,8 @@ Arbiter is split into a handful of crates:
 - **`arbiter-core`** — the domain model, the cron logic (`croner`), and the `Store`
   trait everything is built on.
 - **`arbiter-store-pg`** — the Postgres implementation of `Store`.
-- **`web-ui`** — a React + Tailwind dashboard (TanStack Router/Query). The frontend
-  types are generated from the Rust structs with `ts-rs`, so the API and UI don't
+- **`web-ui`** — the web interface, a Svelte app that talks to the JSON API. Its
+  API types are generated from the Rust structs with `ts-rs`, so the API and UI don't
   drift apart.
 
 A run moves through `queued -> running -> succeeded | failed | cancelled`. Jobs and
@@ -54,10 +54,10 @@ Postgres is the only implemented backend today.
 
 ## Getting started
 
-You'll need Rust, Node 20+ (or 22+), and Docker (for Postgres).
+You'll need Rust, Node 20.19+ or 22.13+, and Docker (for Postgres).
 
-The fastest path is the dev script — it starts Postgres in Docker, builds the web UI,
-and runs an all-in-one node:
+The fastest path is the dev script — it starts Postgres in Docker, builds the web UI
+into `ui_dist`, and runs an all-in-one node:
 
 ```bash
 ./dev.sh                 # then open http://localhost:8080, log in admin / admin
@@ -68,6 +68,9 @@ ARBITER_API_PORT=8090 ./dev.sh   # if 8080 is taken
 Or run the pieces yourself against your own Postgres:
 
 ```bash
+# build the web UI once; the node serves it from ui_dist, which is not in the repository
+(cd web-ui && npm ci && npm run build)
+
 # an all-in-one node: API + scheduler + worker (default roles)
 cargo run -p arbiter-node
 ```
@@ -89,11 +92,11 @@ For UI development with hot reload:
 
 ```bash
 cd web-ui
-npm install
+npm ci
 npm run dev
 ```
 
-That serves the dashboard on `:5173`, talking to the Rust API.
+That serves the interface on `:5173`, talking to the Rust API.
 
 ## Configuration
 

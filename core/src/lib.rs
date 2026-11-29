@@ -556,6 +556,49 @@ pub struct RunOutcome {
     pub error_media_type: Option<String>,
 }
 
+/// Which runs a listing or a count covers. Each field narrows the set; `None` leaves that
+/// dimension open. `before` and `after` compare against `scheduled_for`. `scope` is the
+/// tenant scope: `None` reads across all tenants (system caller), `Some(t)` restricts to
+/// runs of jobs in tenant `t`.
+#[derive(Debug, Clone, Default)]
+pub struct RunFilter {
+    pub before: Option<DateTime<Utc>>,
+    pub after: Option<DateTime<Utc>>,
+    pub by_job_id: Option<Uuid>,
+    pub by_worker_id: Option<Uuid>,
+    pub state: Option<JobRunState>,
+    pub scope: Option<Uuid>,
+}
+
+/// Number of runs in each state, for the runs a filter covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunCounts {
+    pub queued: u32,
+    pub running: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+}
+
+impl RunCounts {
+    /// Records the count for one state, as read from a `GROUP BY state` query.
+    pub fn set(&mut self, state: JobRunState, count: u32) {
+        match state {
+            JobRunState::Queued => self.queued = count,
+            JobRunState::Running => self.running = count,
+            JobRunState::Succeeded => self.succeeded = count,
+            JobRunState::Failed => self.failed = count,
+            JobRunState::Cancelled => self.cancelled = count,
+        }
+    }
+
+    pub fn total(&self) -> u32 {
+        self.queued + self.running + self.succeeded + self.failed + self.cancelled
+    }
+}
+
 // TODO: Consider converting to enum for better state alignment?
 #[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1379,6 +1422,14 @@ pub trait ApiStore {
         by_worker_id: Option<Uuid>,
         scope: Option<Uuid>,
     ) -> Result<Vec<JobRun>>;
+
+    /// Lists the runs a filter covers, newest `scheduled_for` first, at most `limit`.
+    /// `list_recent_runs` is this without a state filter.
+    async fn list_runs(&self, filter: &RunFilter, limit: Option<u32>) -> Result<Vec<JobRun>>;
+
+    /// Counts the runs a filter covers, per state. The filter's own `state` is ignored, so
+    /// one call gives the figure for every state of the same set of runs.
+    async fn count_runs(&self, filter: &RunFilter) -> Result<RunCounts>;
 
     /// Fetch a single run by id. `scope` = `None` reads across all tenants (system caller),
     /// `Some(t)` restricts to runs of jobs in tenant `t`. `None` result if absent or out of

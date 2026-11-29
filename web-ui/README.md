@@ -1,73 +1,77 @@
-# React + TypeScript + Vite
+# Arbiter web UI
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The Arbiter web interface, in Svelte. A node running the `api` role serves its production
+build.
 
-Currently, two official plugins are available:
+## Running it
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Start a node first (`./dev.sh --skip-ui` from the repository root starts Postgres and an
+all-in-one node on port 8080). Then:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```
+npm ci
+npm run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+`dev` serves the app on http://localhost:5173 and passes API calls, the OpenAPI description,
+the Swagger UI and the server-sent event streams on to the node. Sign in with the admin
+account from the node's config.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+`npm run check` type-checks the code and templates. `npm run build` writes the production
+files to `ui_dist` at the repository root, the folder a node serves. That folder is build
+output and is not kept in git, so a fresh checkout has to build it once (`./dev.sh` does).
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+## Pages
+
+| Address | Page |
+| --- | --- |
+| `/` | Overview: counts, run activity for the last hour, recent runs, workers |
+| `/jobs` | Job list, with each job's last run |
+| `/jobs/new`, `/jobs/{id}/edit` | Job form: all six runner types, environment variables, retry settings, a live preview of the schedule |
+| `/jobs/{id}` | One job: configuration, next run, recent runs, run now, enable, delete |
+| `/runs` | Run list, filtered by job, time range and state, with a count per state. Filters are kept in the address |
+| `/runs/{id}` | One run: live output, structured result and error, configuration at run time |
+| `/workers` | Worker list |
+| `/reference` | API reference, generated from the server's OpenAPI description |
+| `/settings/connections` | Stored database connections, which database jobs pick from |
+| `/settings/secrets` | Secrets: add, replace, delete. Values are never shown |
+| `/settings/users` | Users and their roles (admins) |
+| `/settings/tenants` | Tenants (admins) |
+| `/settings/keyholders` | Nodes that hold the encryption key, and replacing that key (system admins) |
+| `/login` | Sign in |
+
+## Shape of the app
+
+- Plain Svelte 5 with Vite. No SvelteKit and no server rendering: the browser renders
+  everything and the JSON API is the only contract with the server.
+- No runtime dependencies besides the three font packages. Routing
+  (`src/lib/router.svelte.ts`), data loading (`src/lib/api.ts`, `src/lib/poll.svelte.ts`) and
+  the controls under `src/components` are small local modules.
+- Lists stay current through the server's change streams (`/jobs/stream`, `/runs/stream`,
+  `/workers/stream`): a ping reloads the list, with a slow timer as a backstop. The run page
+  follows `/runs/{id}/stream` for the run's state and new output.
+- Run output is read as the numbered chunks the server stores (`src/lib/runlog.svelte.ts`).
+  A long log loads only its start and end; the middle is fetched when the reader asks.
+- API types live in `src/backend-types`, which ts-rs generates from the Rust code
+  (`cargo test export_bindings`, run from the repository root). Nothing there is edited by
+  hand. `src/lib/types.ts` re-exports the ones the app uses.
+- The look lives in plain CSS under `src/theme`. `tokens.css` holds every color for the dark
+  and light themes; the other files style shared parts and single pages. Components have no
+  `<style>` blocks of their own: the board forces global rules anyway (see `tokens.css`), and
+  one place for styles is easier to follow than two.
+- Fonts come from `@fontsource-variable` packages. They are downloaded by `npm ci`, with
+  versions and checksums pinned in `package-lock.json`, and are not committed. The build
+  copies the font files into `ui_dist`, which is one reason that folder is not tracked.
+
+## Known gaps
+
+- The job list finds each job's last run among the newest 500 runs, then asks once per job
+  for any job not among them.
+- The Settings pages were checked as a system admin on a single node. What tenant admins,
+  operators and viewers see, and the progress of a key replacement across several nodes,
+  have not been exercised.
+- The runtime settings the API exposes (`/settings`) have no page yet.
+- A job can be started by hand only while it is enabled, because workers skip runs of
+  disabled jobs. New jobs are created disabled.
+- A run can be cancelled only while it is queued.
+- Narrow screens work but have not been designed for.

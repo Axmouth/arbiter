@@ -68,7 +68,7 @@ if [ "$SKIP_UI" -eq 0 ]; then
   step "Building the web UI into ui_dist"
   pushd web-ui >/dev/null
   if [ ! -d node_modules ]; then
-    npm install
+    npm ci
   fi
   npm run build
   popd >/dev/null

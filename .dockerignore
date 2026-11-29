@@ -2,5 +2,6 @@ target/
 .git/
 **/node_modules/
 web-ui/
+ui_dist/
 *.log
 *.db

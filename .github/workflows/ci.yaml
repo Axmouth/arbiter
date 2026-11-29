@@ -65,6 +65,25 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --quiet
 
+  web-ui:
+    # ui_dist is not in the repository, so nothing else shows that the interface still
+    # type-checks and builds.
+    name: Web UI (check + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
   build:
     name: Release binaries
     runs-on: ubuntu-latest

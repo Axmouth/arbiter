@@ -2,6 +2,10 @@
 
 /data
 
+# The built web interface, which a node serves. Produced by "npm run build" in the
+# interface's folder; it holds bundled font files, which stay out of the repository.
+/ui_dist
+
 .env
 arbiter.toml
 config/arbiter.toml

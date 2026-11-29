@@ -1,0 +1,26 @@
+/* Sign-in page: one centered panel over the board. */
+
+.login {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  padding: 150px 24px 96px;
+}
+
+.login form {
+  width: 100%;
+  max-width: 420px;
+  padding: 36px 32px 32px;
+}
+
+.login h1 {
+  margin: 18px 0 4px;
+  font: 600 26px/1.2 'Space Grotesk Variable', 'Space Grotesk', sans-serif;
+}
+
+.login .btn {
+  width: 100%;
+  justify-content: center;
+  margin-top: 28px;
+}

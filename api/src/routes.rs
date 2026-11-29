@@ -5,6 +5,7 @@ use crate::extractors::ValidatedQuery;
 use crate::queries::*;
 use crate::requests::*;
 use crate::responses::ApiResponse;
+use crate::responses::CronPreview;
 use crate::responses::HealthCheckResponse;
 use crate::responses::RunLogPage;
 use crate::state::AppState;
@@ -12,9 +13,12 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::Duration;
+use chrono::Timelike;
 use chrono::Utc;
 use arbiter_core::ArbiterError;
 use arbiter_core::MisfirePolicy;
+use arbiter_core::RunCounts;
+use arbiter_core::RunFilter;
 use arbiter_core::Setting;
 use arbiter_core::WorkerRecord;
 use arbiter_core::{JobRun, JobSpec};
@@ -131,8 +135,10 @@ pub async fn list_jobs(
     params(
         ("before" = Option<DateTime<Utc>>, Query, description = "Fetch runs before this timestamp"),
         ("after" = Option<DateTime<Utc>>, Query, description = "Fetch runs after this timestamp"),
-        ("by_job_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs related to this job"),
-        ("by_worker_id" = Option<DateTime<Utc>>, Query, description = "Fetch runs that run on this worker"),
+        ("byJobId" = Option<Uuid>, Query, description = "Fetch runs related to this job"),
+        ("byWorkerId" = Option<Uuid>, Query, description = "Fetch runs that run on this worker"),
+        ("state" = Option<arbiter_core::JobRunState>, Query, description = "Fetch runs in this state"),
+        ("limit" = Option<u32>, Query, description = "Most runs to return"),
     ),
     responses(
         (status = 200, body = ApiResponse<Vec<JobRun>>)
@@ -144,19 +150,51 @@ pub async fn list_runs(
     AuthClaims(claims): AuthClaims,
     ValidatedQuery(params): ValidatedQuery<ListRunsQuery>,
 ) -> Result<ApiResponse<Vec<JobRun>>, StatusCode> {
-    match state
-        .store
-        .list_recent_runs(
-            params.limit,
-            params.before,
-            params.after,
-            params.by_job_id,
-            params.by_worker_id,
-            claims.scope(),
-        )
-        .await
-    {
+    let filter = RunFilter {
+        before: params.before,
+        after: params.after,
+        by_job_id: params.by_job_id,
+        by_worker_id: params.by_worker_id,
+        state: params.state,
+        scope: claims.scope(),
+    };
+    match state.store.list_runs(&filter, params.limit).await {
         Ok(runs) => Ok(ApiResponse::ok(runs, StatusCode::OK)),
+        Err(e) => Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        )),
+    }
+}
+
+/// Number of runs in each state among the runs the filters cover, within the caller's
+/// tenant scope. It lets a page show a figure beside each state filter, and exact totals,
+/// without reading the runs themselves.
+#[utoipa::path(
+    get,
+    path = "/runs/counts",
+    params(RunCountsQuery),
+    responses(
+        (status = 200, body = ApiResponse<RunCounts>)
+    )
+)]
+#[axum::debug_handler]
+pub async fn count_runs(
+    State(state): State<AppState>,
+    AuthClaims(claims): AuthClaims,
+    ValidatedQuery(params): ValidatedQuery<RunCountsQuery>,
+) -> Result<ApiResponse<RunCounts>, StatusCode> {
+    let filter = RunFilter {
+        before: params.before,
+        after: params.after,
+        by_job_id: params.by_job_id,
+        by_worker_id: params.by_worker_id,
+        state: None,
+        scope: claims.scope(),
+    };
+    match state.store.count_runs(&filter).await {
+        Ok(counts) => Ok(ApiResponse::ok(counts, StatusCode::OK)),
         Err(e) => Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "db_error",
@@ -602,6 +640,11 @@ pub async fn get_run(
     }
 }
 
+/// How often a run's stream looks for new output while the run is running.
+const RUN_STREAM_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Longest a run's stream waits for a change notification before re-reading the run anyway.
+const RUN_STREAM_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Server-Sent Events stream of a single run's state and captured output as it executes,
 /// pushing a fresh `JobRun` snapshot on each runs-change notification and closing once the
 /// run reaches a terminal state. Authenticated by the session cookie; tenant-scoped.
@@ -660,9 +703,19 @@ pub async fn run_stream(
             if terminal {
                 break;
             }
+            // Appending output does not fire the runs notification (only claim and finalize
+            // do), so while the run is running the stream checks for new chunks on a short
+            // interval. Without that, a run shorter than the backstop would deliver all of
+            // its output at the end. A queued run has no output yet, so it waits on the
+            // notification with the slow backstop.
+            let wait = if matches!(run.state, arbiter_core::JobRunState::Running) {
+                RUN_STREAM_LOG_INTERVAL
+            } else {
+                RUN_STREAM_BACKSTOP
+            };
             tokio::select! {
                 _ = store.await_runs_change() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
+                _ = tokio::time::sleep(wait) => {}
             }
         }
     };
@@ -777,6 +830,52 @@ pub async fn workers_stream(
             store.await_workers_change().await;
         })
     })
+}
+
+/// Describes a cron expression and lists its next fire times, so a form can show what a
+/// schedule means, or why it is invalid, before it is saved. Uses the same parser as job
+/// validation and the scheduler. Reads no stored data, so it needs no tenant scope.
+#[utoipa::path(
+    get,
+    path = "/cron/preview",
+    params(CronPreviewQuery),
+    responses(
+        (status = 200, body = ApiResponse<CronPreview>),
+        (status = 400, description = "Invalid cron expression")
+    )
+)]
+#[axum::debug_handler]
+pub async fn cron_preview(
+    ValidatedQuery(params): ValidatedQuery<CronPreviewQuery>,
+) -> Result<ApiResponse<CronPreview>, StatusCode> {
+    const DEFAULT_COUNT: u32 = 5;
+    const MAX_COUNT: u32 = 20;
+
+    let cron = match croner::Cron::from_str(params.expr.trim()) {
+        Ok(cron) => cron,
+        Err(e) => {
+            return Ok(ApiResponse::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_cron",
+                format!("{}", e),
+            ));
+        }
+    };
+
+    let count = params.count.unwrap_or(DEFAULT_COUNT).min(MAX_COUNT) as usize;
+    // Start from a whole second: the iterator carries the start's sub-second part into every
+    // result, and the scheduler plans runs on whole seconds.
+    let now = Utc::now();
+    let start = now.with_nanosecond(0).unwrap_or(now);
+    let next = cron.iter_after(start).take(count).collect();
+
+    Ok(ApiResponse::ok(
+        CronPreview {
+            description: cron.describe(),
+            next,
+        },
+        StatusCode::OK,
+    ))
 }
 
 #[axum::debug_handler]

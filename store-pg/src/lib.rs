@@ -1413,6 +1413,11 @@ impl ApiStore for PgStore {
         by_worker_id: Option<Uuid>,
         scope: Option<Uuid>,
     ) -> Result<Vec<JobRun>> {
+        let filter = RunFilter { before, after, by_job_id, by_worker_id, state: None, scope };
+        self.list_runs(&filter, limit).await
+    }
+
+    async fn list_runs(&self, filter: &RunFilter, limit: Option<u32>) -> Result<Vec<JobRun>> {
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -1438,15 +1443,17 @@ impl ApiStore for PgStore {
               AND ($4::uuid IS NULL OR job_id = $4)
               AND ($5::uuid IS NULL OR worker_id = $5)
               AND ($6::uuid IS NULL OR job_id IN (SELECT id FROM jobs WHERE tenant_id = $6))
+              AND ($7::text IS NULL OR state = $7)
             ORDER BY scheduled_for DESC
             LIMIT COALESCE($3::BIGINT, 9223372036854775807)
             "#,
-            before,
-            after,
+            filter.before,
+            filter.after,
             limit.map(i64::from),
-            by_job_id,
-            by_worker_id,
-            scope,
+            filter.by_job_id,
+            filter.by_worker_id,
+            filter.scope,
+            filter.state.map(|s| s.to_string()),
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1506,6 +1513,35 @@ impl ApiStore for PgStore {
         }
 
         Ok(out)
+    }
+
+    async fn count_runs(&self, filter: &RunFilter) -> Result<RunCounts> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT state, COUNT(*) AS "count!"
+            FROM job_runs
+            WHERE ($1::timestamptz IS NULL OR scheduled_for < $1)
+              AND ($2::timestamptz IS NULL OR scheduled_for > $2)
+              AND ($3::uuid IS NULL OR job_id = $3)
+              AND ($4::uuid IS NULL OR worker_id = $4)
+              AND ($5::uuid IS NULL OR job_id IN (SELECT id FROM jobs WHERE tenant_id = $5))
+            GROUP BY state
+            "#,
+            filter.before,
+            filter.after,
+            filter.by_job_id,
+            filter.by_worker_id,
+            filter.scope,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut counts = RunCounts::default();
+        for row in rows {
+            let state = row.state.parse::<JobRunState>()?;
+            counts.set(state, u32::try_from(row.count).unwrap_or(u32::MAX));
+        }
+        Ok(counts)
     }
 
     async fn get_run(&self, run_id: Uuid, scope: Option<Uuid>) -> Result<Option<JobRun>> {

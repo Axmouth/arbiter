@@ -1,0 +1,272 @@
+/* API reference page: endpoint list and data models, rendered from the OpenAPI description. */
+
+.doc-intro {
+  padding: 18px 20px 20px;
+  max-width: 78ch;
+  color: var(--tx2);
+}
+
+.doc-intro p {
+  margin: 0 0 10px;
+}
+
+.doc-intro p:last-child {
+  margin-bottom: 0;
+}
+
+.doc-intro code,
+.ep code,
+.model code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--well);
+  font: 12.5px 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--tx);
+}
+
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--hair);
+}
+
+.toc a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--hair2);
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+.toc a:hover {
+  color: var(--tx);
+  border-color: color-mix(in srgb, var(--cy) 55%, transparent);
+}
+
+/* One endpoint: a row that opens to show parameters, body and responses */
+.ep {
+  border-top: 1px solid var(--hair);
+}
+
+.ep > summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 76px minmax(0, auto) minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  min-height: 52px;
+  padding: 8px 20px;
+  cursor: pointer;
+}
+
+.ep > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ep > summary:hover {
+  background: var(--hair);
+}
+
+.ep .path {
+  font: 500 13.5px 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
+.ep .short {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+.ep[open] .short {
+  visibility: hidden;
+}
+
+/* Method badge. The method name is always written out; color only groups them at a glance. */
+.method {
+  display: inline-block;
+  padding: 5px 0;
+  border-radius: 5px;
+  border: 1px solid var(--hair2);
+  text-align: center;
+  font: 600 11.5px/1 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  letter-spacing: 0.06em;
+  color: var(--tx);
+}
+
+.method.GET {
+  border-color: color-mix(in srgb, var(--cy) 70%, transparent);
+  background: color-mix(in srgb, var(--cy) 14%, transparent);
+}
+
+.method.POST,
+.method.PUT,
+.method.PATCH {
+  border-color: color-mix(in srgb, var(--pu) 70%, transparent);
+  background: color-mix(in srgb, var(--pu) 16%, transparent);
+}
+
+.method.DELETE {
+  border-color: color-mix(in srgb, var(--bad) 70%, transparent);
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+
+.ep-body {
+  padding: 4px 20px 22px 110px;
+}
+
+@media (max-width: 760px) {
+  .ep-body {
+    padding-left: 20px;
+  }
+
+  .ep > summary {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .ep .short {
+    display: none;
+  }
+}
+
+.ep-desc {
+  max-width: 78ch;
+  margin: 0 0 6px;
+  white-space: pre-line;
+  color: var(--tx2);
+}
+
+.ep-body h4,
+.model h4 {
+  margin: 18px 0 8px;
+  font: 600 12px/1 'Inter Variable', Inter, sans-serif;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--tx2);
+}
+
+/* Field tables, shared by parameters, bodies and models */
+.fields {
+  border: 1px solid var(--hair2);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(150px, 1.3fr) minmax(0, 2.4fr);
+  gap: 14px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--hair);
+  font-size: 14px;
+}
+
+.field:first-child {
+  border-top: 0;
+}
+
+.fname {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.opt-mark {
+  margin-left: 1px;
+  color: var(--tx3);
+}
+
+.ftype {
+  overflow-wrap: anywhere;
+  color: var(--tx2);
+}
+
+.fdesc {
+  color: var(--tx2);
+}
+
+.ref {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--hair2);
+  font-size: 12px;
+  color: var(--cy);
+}
+
+.ref:hover {
+  border-color: var(--cy);
+}
+
+.ref.lone {
+  margin-left: 0;
+  font: 13px 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.nested {
+  padding: 4px 14px 12px 28px;
+  border-top: 1px dashed var(--hair);
+}
+
+.variant {
+  margin: 14px 0 6px;
+  color: var(--tx);
+}
+
+.variant:first-child {
+  margin-top: 0;
+}
+
+.ty {
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+.resp {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 14px;
+  padding: 7px 0;
+  font-size: 14px;
+}
+
+.resp .code-ok {
+  color: var(--cy);
+}
+
+.resp .code-err {
+  color: var(--bad);
+}
+
+/* Models */
+.model {
+  padding: 18px 20px 20px;
+  border-top: 1px solid var(--hair);
+  scroll-margin-top: calc(var(--sticky-top, 0px) + 16px);
+}
+
+.model:first-of-type {
+  border-top: 0;
+}
+
+.model h3 {
+  margin: 0 0 4px;
+  font: 600 17px/1.2 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.model .mdesc {
+  max-width: 78ch;
+  margin: 0 0 12px;
+  color: var(--tx2);
+}
+
+.group {
+  scroll-margin-top: calc(var(--sticky-top, 0px) + 16px);
+}

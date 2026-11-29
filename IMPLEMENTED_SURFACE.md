@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **136 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **144 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     `FOR UPDATE SKIP LOCKED` claim.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -127,7 +127,8 @@ at claim time:
   `GET /api/v1/runs/stream` (a lightweight `change` ping on the `arbiter_runs` notify channel
   that the dashboard and job-detail history use to refetch on change instead of polling), and
   `GET /api/v1/runs/{id}/stream` (a payload stream of one run's state + live output that
-  closes on terminal), plus change-ping feeds for jobs (`GET /api/v1/jobs/stream`) and
+  closes on terminal; output appends fire no notification, so while the run is running the
+  stream checks for new chunks every second), plus change-ping feeds for jobs (`GET /api/v1/jobs/stream`) and
   workers (`GET /api/v1/workers/stream`). Two reusable helpers in api `sse.rs`:
   `change_stream` (ping, paired with the `useChangeStream` hook) and `snapshot_stream`
   (payload, paired with `useRunStream` / the rotation progress). Every list page (runs, jobs,
@@ -141,12 +142,15 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 - **Jobs:** `POST/GET /jobs`, `GET /jobs/stream` (SSE change pings), `GET/PUT/DELETE
   /jobs/{id}`, `GET/PUT /jobs/{id}/env`, `POST /jobs/{id}/enable|disable`, `POST
   /jobs/{id}/run`.
-- **Runs:** `GET /runs` (filters `byJobId`/`byWorkerId`, camelCase), `GET /runs/stream` (SSE
+- **Runs:** `GET /runs` (filters `byJobId`/`byWorkerId`/`state`, camelCase), `GET
+  /runs/counts` (runs per state for the same filters, tenant-scoped), `GET /runs/stream` (SSE
   change pings), `GET /runs/{id}`, `GET /runs/{id}/logs` (paginated chunk read),
   `GET /runs/{id}/stream` (SSE multiplexing run state + live log chunks, closes on terminal),
   `POST /runs/{id}/cancel`, `POST /runs/prune`.
 - **Settings:** `GET/PUT /settings`.
 - **Workers:** `GET /workers`, `GET /workers/stream` (SSE: register/reclaim notify + presence tick).
+- **Cron:** `GET /cron/preview?expr=&count=` (a description of the expression and its next
+  fire times from the scheduler's parser, or `invalid_cron`; reads no stored data).
 - **Secrets:** `POST/GET /secrets`, `DELETE /secrets/{id}`, `POST /secrets/rotate`,
   `GET /secrets/rotation`, `GET /secrets/rotation/stream` (SSE).
 - **Tenants:** `POST/GET /tenants`.
@@ -159,22 +163,31 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 
 ## Web UI
 
-React + Tailwind (TanStack Router/Query), ts-rs bindings, built into tracked `ui_dist/` and
-served by the api role. Pages: Home, Login, Jobs, JobDetail, Runs (grouped-by-job +
-load-more), RunDetail, Workers, Secrets, DbConfigs, Tenants, Users, Keyholders (approve /
-revoke / evict + live rotation progress). Job form covers all six runner types with a
-key/value env editor. The DB-config password uses `SecretRefPicker`, which selects an
-existing `secret:<name>` reference or creates a new secret inline (shared `useCreateSecret`)
-without leaving the form.
+Svelte 5 + Vite in `web-ui/`, with ts-rs bindings for the API types, in the design
+language of `DESIGN.md` (glass panels over an isometric circuit-board background, dark and
+lavender light themes). `npm run build` writes it to `ui_dist/`, which the api role serves.
+`ui_dist/` is build output and is not tracked: `./dev.sh` builds it, and a node started
+without it serves the API but no interface. Pages: Overview, Jobs, job page, job form (all
+six runner types, env vars, retry settings, schedule preview, DB-config picker), Runs (job,
+time and state filters in the address, a count per state, load-more), run page (live output
+over the per-run SSE; long logs collapsed to their start and end, the middle paged in on
+request), Workers, Sign in, and an
+API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
+A Settings section holds the administration pages, each a list beside the form that adds to
+it: Connections (the DB configs; the password picks a secret or creates one in place),
+Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
+key with live progress). Tabs and forms are offered by role and scope, as the server
+enforces them. See its README.
 
 ## Testing
 
-- `arbiter-store-tests`: 134 backend conformance cases (both backends).
+- `arbiter-store-tests`: 144 backend conformance cases (both backends).
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker
   full-flow (incl. retry + secret resolution) and live PG-gated DB-runner tests.
-- CI + Dockerfile (ghcr).
+- CI (Rust lint, tests and release build; a type-check and build of the web UI) +
+  Dockerfile (ghcr).
 
 ## Not yet (pointers)
 
