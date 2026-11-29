@@ -374,9 +374,13 @@
               />
             {:else}
               <div class="hint" style="margin-top: 0">
-                {dbConfigs.loaded
-                  ? `No ${runner === 'pgSql' ? 'PostgreSQL' : 'MySQL'} connection is stored yet. This interface cannot create one yet; add it in the current interface under DB configs.`
-                  : 'Loading connections'}
+                {#if dbConfigs.loaded}
+                  No {runner === 'pgSql' ? 'PostgreSQL' : 'MySQL'} connection is stored yet.
+                  <a href="/settings/connections" style="color: var(--cy)">Add one under Settings</a>, then come
+                  back to this form.
+                {:else}
+                  Loading connections
+                {/if}
               </div>
             {/if}
           </div>

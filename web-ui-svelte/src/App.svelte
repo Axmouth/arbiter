@@ -11,10 +11,13 @@
   import NotFoundPage from './pages/NotFoundPage.svelte'
   import RunPage from './pages/RunPage.svelte'
   import RunsPage from './pages/RunsPage.svelte'
+  import ConnectionsPage from './pages/settings/ConnectionsPage.svelte'
+  import SecretsPage from './pages/settings/SecretsPage.svelte'
   import WorkersPage from './pages/WorkersPage.svelte'
 
   type View =
     | { page: 'overview' | 'jobs' | 'job-new' | 'runs' | 'workers' | 'api' | 'login' | 'not-found' }
+    | { page: 'connections' | 'secrets' | 'users' | 'tenants' | 'keyholders' }
     | { page: 'job' | 'job-edit' | 'run'; id: string }
 
   // Fixed paths are checked before patterns, so "/jobs/new" is not read as a job id.
@@ -31,6 +34,18 @@
         return { page: 'runs' }
       case '/workers':
         return { page: 'workers' }
+      // Settings opens on its first section.
+      case '/settings':
+      case '/settings/connections':
+        return { page: 'connections' }
+      case '/settings/secrets':
+        return { page: 'secrets' }
+      case '/settings/users':
+        return { page: 'users' }
+      case '/settings/tenants':
+        return { page: 'tenants' }
+      case '/settings/keyholders':
+        return { page: 'keyholders' }
       case '/reference':
         return { page: 'api' }
       case '/login':
@@ -54,6 +69,11 @@
     runs: 'runs',
     run: 'runs',
     workers: 'workers',
+    connections: 'settings',
+    secrets: 'settings',
+    users: 'settings',
+    tenants: 'settings',
+    keyholders: 'settings',
     api: 'api',
     login: null,
     'not-found': null,
@@ -62,9 +82,16 @@
 
   // Each area looks at its own part of the board. Pages that are mostly tables and text use
   // the calm board, so it does not compete with the content.
-  const cameras: Record<Section, Camera> = { overview: 'overview', jobs: 'jobs', runs: 'runs', workers: 'workers', api: 'jobs' }
+  const cameras: Record<Section, Camera> = {
+    overview: 'overview',
+    jobs: 'jobs',
+    runs: 'runs',
+    workers: 'workers',
+    settings: 'workers',
+    api: 'jobs',
+  }
   const camera = $derived<Camera>(section ? cameras[section] : 'login')
-  const calm = $derived(section === 'jobs' || section === 'runs' || section === 'api')
+  const calm = $derived(section !== null && section !== 'overview' && section !== 'workers')
 </script>
 
 <Board {calm} {camera} />
@@ -91,6 +118,16 @@
       {#key view.id}<RunPage id={view.id} />{/key}
     {:else if view.page === 'workers'}
       <WorkersPage />
+    {:else if view.page === 'connections'}
+      <ConnectionsPage />
+    {:else if view.page === 'secrets'}
+      <SecretsPage />
+    {:else if view.page === 'users'}
+      <NotFoundPage />
+    {:else if view.page === 'tenants'}
+      <NotFoundPage />
+    {:else if view.page === 'keyholders'}
+      <NotFoundPage />
     {:else if view.page === 'api'}
       <ApiDocsPage />
     {:else}

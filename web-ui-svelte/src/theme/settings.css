@@ -1,0 +1,119 @@
+/* Settings pages: a list beside the form that adds to it, and the key rotation progress. */
+
+.t-connections {
+  min-width: 860px;
+}
+
+.t-connections .tr {
+  grid-template-columns: minmax(120px, 1.3fr) 96px minmax(140px, 1.4fr) minmax(80px, 1fr) minmax(80px, 1fr) minmax(110px, 1.2fr) 132px;
+}
+
+.t-secrets {
+  min-width: 640px;
+}
+
+.t-secrets .tr {
+  grid-template-columns: minmax(180px, 2fr) 110px 150px 150px 90px;
+}
+
+.t-users {
+  min-width: 640px;
+}
+
+.t-users .tr {
+  grid-template-columns: minmax(150px, 1.5fr) 110px minmax(120px, 1fr) 150px 150px;
+}
+
+.t-tenants {
+  min-width: 560px;
+}
+
+.t-tenants .tr {
+  grid-template-columns: minmax(150px, 1fr) minmax(290px, 2fr) 150px;
+}
+
+.t-keyholders {
+  min-width: 980px;
+}
+
+.t-keyholders .tr {
+  grid-template-columns: minmax(290px, 2fr) 110px 170px 120px 150px 190px;
+}
+
+/* Buttons at the end of a table row */
+.rowacts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Explanatory text at the top of a panel */
+.lead {
+  max-width: 78ch;
+  margin: 0;
+  padding: 16px 20px 0;
+  font-size: 14px;
+  color: var(--tx2);
+}
+
+.lead code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--well);
+  font: 12.5px 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--tx);
+}
+
+/* Key rotation progress: two bars, each with its label and its count. */
+.progress {
+  padding: 18px 20px 20px;
+}
+
+.progress h3 {
+  margin: 0 0 14px;
+  font: 600 15px/1.3 'Inter Variable', Inter, sans-serif;
+}
+
+.meter {
+  margin-top: 12px;
+}
+
+.meter .line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--tx2);
+}
+
+.meter.active .line {
+  color: var(--tx);
+}
+
+.meter .track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--well);
+  border: 1px solid var(--hair2);
+  overflow: hidden;
+}
+
+.meter .fill {
+  height: 100%;
+  background: var(--cy);
+  transition: width 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meter .fill {
+    transition: none;
+  }
+}
+
+.done-note {
+  margin: 0;
+  padding: 14px 20px;
+  font-size: 14px;
+  color: var(--tx);
+}

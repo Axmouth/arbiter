@@ -1,36 +1,35 @@
 <script lang="ts" module>
-  export type Section = 'overview' | 'jobs' | 'runs' | 'workers' | 'api'
+  export type Section = 'overview' | 'jobs' | 'runs' | 'workers' | 'settings' | 'api'
 </script>
 
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { User } from '$types'
   import '../theme/shell.css'
-  import { logout, me } from '../lib/api'
+  import { logout } from '../lib/api'
   import { navigate } from '../lib/router.svelte'
+  import { clearSession, loadSession, session } from '../lib/session.svelte'
   import { theme, toggleTheme } from '../lib/theme.svelte'
 
   let { section }: { section: Section | null } = $props()
 
-  let user = $state<User | null>(null)
+  const user = $derived(session.user)
 
   const links: { section: Section; href: string; label: string }[] = [
     { section: 'overview', href: '/', label: 'Overview' },
     { section: 'jobs', href: '/jobs', label: 'Jobs' },
     { section: 'runs', href: '/runs', label: 'Runs' },
     { section: 'workers', href: '/workers', label: 'Workers' },
+    { section: 'settings', href: '/settings', label: 'Settings' },
     { section: 'api', href: '/reference', label: 'API' },
   ]
 
-  onMount(() => {
-    // A failed lookup leaves the name blank. A 401 already redirects to sign-in inside the client.
-    me()
-      .then((u) => (user = u))
-      .catch(() => {})
-  })
+  // The header appears on every signed-in page and is recreated after a sign-in, so this is
+  // where the session is loaded.
+  onMount(loadSession)
 
   async function signOut() {
     await logout()
+    clearSession()
     navigate('/login')
   }
 </script>

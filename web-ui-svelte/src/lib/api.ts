@@ -1,15 +1,25 @@
 import type {
   ApiResponse,
+  CreateDbConfigRequest,
   CreateJobRequest,
+  CreateSecretRequest,
+  CreateTenantRequest,
+  CreateUserRequest,
   CronPreview,
   JobRun,
   JobSpec,
   ListRunsQuery,
+  NodeKeyResponse,
+  RotateKekResponse,
   RunCounts,
   RunCountsQuery,
   RunLogPage,
+  SecretMetaResponse,
   SharedDbConfig,
+  Tenant,
+  UpdateDbConfigRequest,
   UpdateJobRequest,
+  UpdateUserRequest,
   User,
   WorkerRecord,
 } from '$types'
@@ -122,8 +132,46 @@ export const getRunLogs = (runId: string, query: { after?: number; before?: numb
 // Workers
 export const listWorkers = () => request<WorkerRecord[]>('GET', '/api/v1/workers')
 
-// Stored database connections, which pgSql and mySql jobs refer to by id.
+// Stored database connections, which pgSql and mySql jobs refer to by id. The password is
+// not stored with one: it names a secret, as "secret:<name>".
 export const listDbConfigs = () => request<SharedDbConfig[]>('GET', '/api/v1/db-configs')
+export const createDbConfig = (config: CreateDbConfigRequest) =>
+  request<SharedDbConfig>('POST', '/api/v1/db-configs', { body: config })
+export const updateDbConfig = (configId: string, changes: Partial<UpdateDbConfigRequest>) =>
+  request<SharedDbConfig>('PATCH', `/api/v1/db-configs/${id(configId)}`, { body: changes })
+export const deleteDbConfig = (configId: string) => request<void>('DELETE', `/api/v1/db-configs/${id(configId)}`)
+
+// Secrets. Values are write-only: the server encrypts them and no call returns one.
+// Creating a secret under an existing name replaces its value.
+export const listSecrets = () => request<SecretMetaResponse[]>('GET', '/api/v1/secrets')
+export const createSecret = (secret: CreateSecretRequest) =>
+  request<SecretMetaResponse>('POST', '/api/v1/secrets', { body: secret })
+export const deleteSecret = (secretId: string) => request<void>('DELETE', `/api/v1/secrets/${id(secretId)}`)
+
+// Tenants
+export const listTenants = () => request<Tenant[]>('GET', '/api/v1/tenants')
+export const createTenant = (tenant: CreateTenantRequest) =>
+  request<Tenant>('POST', '/api/v1/tenants', { body: tenant })
+
+// Users. These live beside sign-in under /api, not under /api/v1.
+export const listUsers = () => request<User[]>('GET', '/api/users')
+export const createUser = (user: CreateUserRequest) => request<User>('POST', '/api/users', { body: user })
+export const updateUser = (userId: string, changes: Partial<UpdateUserRequest>) =>
+  request<User>('PATCH', `/api/users/${id(userId)}`, { body: changes })
+export const deleteUser = (userId: string) => request<void>('DELETE', `/api/users/${id(userId)}`)
+
+// Keyholders: the nodes that may hold the key secrets are encrypted under. Revoking returns
+// a node to pending; evicting drops a node that is gone for good.
+export const listNodeKeys = () => request<NodeKeyResponse[]>('GET', '/api/v1/node-keys')
+export const approveNode = (nodeId: string) => request<void>('POST', `/api/v1/node-keys/${id(nodeId)}/approve`)
+export const revokeNode = (nodeId: string) => request<void>('POST', `/api/v1/node-keys/${id(nodeId)}/revoke`)
+export const evictNode = (nodeId: string) => request<void>('DELETE', `/api/v1/node-keys/${id(nodeId)}`)
+
+// Replaces the encryption key and re-encrypts every secret under the new one.
+export const rotateKey = () => request<RotateKekResponse>('POST', '/api/v1/secrets/rotate')
+// Where a rotation stands, and which key version is in use. The phase is "idle" when none
+// is under way.
+export const getRotation = () => request<RotateKekResponse>('GET', '/api/v1/secrets/rotation')
 
 // Schedules
 export const cronPreview = (expr: string, count?: number) =>
@@ -135,6 +183,9 @@ export const streams = {
   jobs: '/api/v1/jobs/stream',
   runs: '/api/v1/runs/stream',
   workers: '/api/v1/workers/stream',
+  // Unnamed messages, each the rotation's current status. The server ends the stream once no
+  // rotation is under way.
+  rotation: '/api/v1/secrets/rotation/stream',
   // One run: "state" events carry the run, "log" events carry new output chunks after the
   // given chunk. The server ends the stream once the run has finished.
   run: (runId: string, after: number | null) =>
