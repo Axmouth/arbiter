@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **144 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **146 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     `FOR UPDATE SKIP LOCKED` claim.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -181,7 +181,7 @@ enforces them. See its README.
 
 ## Testing
 
-- `arbiter-store-tests`: 144 backend conformance cases (both backends).
+- `arbiter-store-tests`: 146 backend conformance cases (both backends).
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker

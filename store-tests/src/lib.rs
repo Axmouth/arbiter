@@ -219,6 +219,12 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             group: "state",
+            name: "cancel_takes_only_queued_runs",
+            needs: &[],
+            run: |s| Box::pin(state_cancel_takes_only_queued(s)),
+        },
+        Case {
+            group: "state",
             name: "adhoc_run_claimable",
             needs: &[],
             run: |s| Box::pin(state_adhoc_claimable(s)),
@@ -1178,6 +1184,39 @@ async fn state_cancel_prevents_claim(store: StoreRef) {
         .await
         .expect("claim_job_runs");
     assert!(claimed.is_empty(), "a cancelled run must not be claimable");
+}
+
+async fn state_cancel_takes_only_queued(store: StoreRef) {
+    let job = seed_job(&store, Some("* * * * *"), true).await;
+    store
+        .insert_job_run_if_missing(job, Utc::now() - Duration::seconds(10))
+        .await
+        .expect("insert run");
+    let worker = seed_worker(&store).await;
+    let claimed = store
+        .claim_job_runs(worker, 10)
+        .await
+        .expect("claim_job_runs");
+    assert_eq!(claimed.len(), 1, "the run is claimed, so it is running");
+    let run = claimed[0].id;
+
+    assert!(
+        store.cancel_run(run).await.is_err(),
+        "a running run cannot be cancelled"
+    );
+    let after = store
+        .get_run(run, None)
+        .await
+        .expect("get_run")
+        .expect("the run exists");
+    assert!(
+        matches!(after.state, JobRunState::Running),
+        "the refused cancel left the run running"
+    );
+    assert!(
+        store.cancel_run(Uuid::new_v4()).await.is_err(),
+        "cancelling a run that does not exist is an error"
+    );
 }
 
 async fn state_adhoc_claimable(store: StoreRef) {
