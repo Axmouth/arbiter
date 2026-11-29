@@ -181,8 +181,8 @@ API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE cha
 A Settings section holds the administration pages, each a list beside the form that adds to
 it: Connections (the DB configs; the password picks a secret or creates one in place),
 Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
-key with live progress). Tabs and forms are offered by role and scope, as the server
-enforces them. See its README.
+key with live progress). Tabs, forms and buttons are offered by role and scope, as the
+server enforces them: a viewer sees no control that changes anything. See its README.
 
 ## Testing
 

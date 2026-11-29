@@ -8,7 +8,7 @@
   import { plural } from '../../lib/format'
   import { polled } from '../../lib/poll.svelte'
   import { queryParam, setQueryParams } from '../../lib/router.svelte'
-  import { isSystemAdmin } from '../../lib/session.svelte'
+  import { canWrite } from '../../lib/session.svelte'
 
   // A connection says how to reach a database: where it is and who to sign in as. Database
   // jobs name a connection instead of repeating those details. The password is not stored
@@ -84,7 +84,7 @@
     return [
       { value: '', label: 'Choose a secret' },
       ...refs.map((ref) => ({ value: ref, label: ref.slice(SECRET_PREFIX.length) })),
-      ...(isSystemAdmin() ? [{ value: NEW_SECRET, label: 'New secret...' }] : []),
+      { value: NEW_SECRET, label: 'New secret...' },
     ]
   })
 
@@ -176,8 +176,10 @@
                 {config.passwordSecret.replace(SECRET_PREFIX, '')}
               </span>
               <span class="rowacts" role="cell">
-                <a class="btn small" href="/settings/connections?edit={config.id}">Edit</a>
-                <button class="btn small danger" type="button" onclick={() => askDelete(config)}>Delete</button>
+                {#if canWrite()}
+                  <a class="btn small" href="/settings/connections?edit={config.id}">Edit</a>
+                  <button class="btn small danger" type="button" onclick={() => askDelete(config)}>Delete</button>
+                {/if}
               </span>
             </div>
           {/each}
@@ -194,6 +196,11 @@
 
   <section class="fg" style="flex: 1 1 300px; min-width: 0; align-self: flex-start">
     <div class="gh"><h2>{editing ? `Edit ${editing.name}` : 'Add a connection'}</h2></div>
+    {#if !canWrite()}
+      <div class="pbody dim" style="font-size: 14px">
+        This account can view connections but not add or change them.
+      </div>
+    {:else}
     <form onsubmit={save}>
       <div class="pbody">
         <div class="fld" style="margin-top: 0">
@@ -232,7 +239,6 @@
           <Dropdown options={passwordOptions} bind:value={passwordRef} label="Secret holding the password" />
           <div class="hint">
             The password is kept as a secret, and the connection only names it.
-            {#if !isSystemAdmin()}A system administrator adds secrets.{/if}
           </div>
         </div>
         {#if passwordRef === NEW_SECRET}
@@ -254,6 +260,7 @@
         </button>
       </div>
     </form>
+    {/if}
   </section>
 </div>
 

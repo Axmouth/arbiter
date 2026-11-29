@@ -9,6 +9,7 @@
   import { formatDuration, isActive, runDurationMs } from '../lib/format'
   import { jobName as lookUpJobName, refreshNames, workerName } from '../lib/names.svelte'
   import { navigate } from '../lib/router.svelte'
+  import { canWrite } from '../lib/session.svelte'
   import { runnerRows } from '../lib/runner'
   import { RunLog } from '../lib/runlog.svelte'
 
@@ -175,7 +176,9 @@
       </div>
       <div class="tools">
         <a class="btn" href="/jobs/{run.jobId}">View job</a>
-        {#if run.state === 'queued'}
+        {#if !canWrite()}
+          <!-- Viewers can neither cancel nor start runs. -->
+        {:else if run.state === 'queued'}
           <button class="btn danger" type="button" onclick={cancel} disabled={busy}>Cancel run</button>
         {:else if run.state !== 'running'}
           <button class="btn solid" type="button" onclick={runAgain} disabled={busy}>

@@ -6,7 +6,7 @@
   import { createSecret, deleteSecret, listSecrets } from '../../lib/api'
   import { plural } from '../../lib/format'
   import { polled } from '../../lib/poll.svelte'
-  import { isSystemAdmin } from '../../lib/session.svelte'
+  import { canWrite } from '../../lib/session.svelte'
 
   const secrets = polled(listSecrets, { everyMs: 30_000 })
   const list = $derived([...(secrets.data ?? [])].sort((a, b) => a.name.localeCompare(b.name)))
@@ -86,7 +86,7 @@
               <span class="m" role="cell"><When at={secret.createdAt} /></span>
               <span class="m" role="cell"><When at={secret.updatedAt} /></span>
               <span class="rowacts" role="cell">
-                {#if isSystemAdmin()}
+                {#if canWrite()}
                   <button class="btn small danger" type="button" onclick={() => askDelete(secret.id, secret.name)}>
                     Delete
                   </button>
@@ -107,7 +107,7 @@
 
   <section class="fg" style="flex: 1 1 320px; min-width: 0; align-self: flex-start">
     <div class="gh"><h2>Add a secret</h2></div>
-    {#if isSystemAdmin()}
+    {#if canWrite()}
       <form onsubmit={save}>
         <div class="pbody">
           <div class="fld" style="margin-top: 0">
@@ -134,8 +134,7 @@
       </form>
     {:else}
       <div class="pbody dim" style="font-size: 14px">
-        Only a system administrator can add or remove secrets. You can still use the ones listed here by
-        name.
+        This account can see which secrets exist but not add or remove them.
       </div>
     {/if}
   </section>

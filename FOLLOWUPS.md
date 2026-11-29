@@ -373,8 +373,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[WIP]` Svelte interface (`web-ui/`, see IMPLEMENTED_SURFACE.md). Open items:
   `[DONE]` the admin pages the React UI has, under one Settings section (Connections with
   inline secret creation, Secrets, Users, Tenants, Keyholders with rotation progress).
-  Checked on a single node as a system admin; the views of tenant admins, operators and
-  viewers, and rotation progress across several nodes, have not been exercised;
+  Checked on a single node, as each role in a tenant and as a system viewer; rotation
+  progress across several nodes has not been exercised;
   `[DONE]` filter runs by state with a count per state (`state` on `GET /runs`, plus
   `GET /runs/counts`; both stores, two conformance cases), which also gives the Overview
   exact totals;
@@ -426,10 +426,11 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[DONE]` The React interface was removed, and with it the work recorded here against
   it: its lint cleanup, and the polish pass toward the "Calm Infrastructure" design
   language. `DESIGN.md` describes the language that replaced that one.
-- `[BUG]` Keyholders KEK-rotate caused a brief UI flash (the rotation panel / table was
-  "pushed down for a moment then back"). Reported on the React Keyholders page, which is
-  gone. The Svelte page is a separate implementation and has not been checked for the same
-  flash; close this once it has.
+- `[DONE]` Keyholders KEK-rotate flash (the rotation panel / table was "pushed down for a
+  moment then back"). It was reported on the React Keyholders page, which is gone. On the
+  Svelte page a replacement on a single node moves the layout once, when the result line
+  appears, and nothing moves back (positions sampled every frame through a replacement).
+  The progress bars of a replacement that spans several nodes have still not been watched.
 - `[IDEA]` Notifications, webhooks, triggers, sensors: see `NOTIFICATIONS.md`. Conclusion:
   outbound webhooks are just an event-triggered HTTP run, inbound webhooks are a trigger
   source (defer to workflows), and the real feature is an event layer + per-tenant alert
@@ -561,12 +562,12 @@ password would be persisted in `job_runs.config_snapshot`. Plan:
   creates/deletes; values are write-only (a create form, never shown back).
   `[DONE]` Writes need Operator or Admin, like the rest of the API.
 - `[PLANNED]` HTTP auth and SSH configs should reuse the same secret store when they land.
-- `[PLANNED]` Decisions to confirm: encryption crate (e.g. `chacha20poly1305`/`aes-gcm`),
 - `[BUG]` A connection (DB config) is unique on host + port + username + database across
   all tenants, and deleted ones still count (`pgsql_configs` / `mysql_configs`, both
   stores). So a second tenant cannot register the database another tenant uses, a deleted
   connection cannot be added again, and both fail as a 500 with the database's error text.
   Wanted: unique per tenant among connections that are not deleted, and a 409 that says so.
+- `[PLANNED]` Decisions to confirm: encryption crate (e.g. `chacha20poly1305`/`aes-gcm`),
   master-key source, and the enforcing conformance angle (assert resolved snapshots never
   embed plaintext secrets).
 - `[PLANNED]` Key management + rotation is a **distributed** problem (not a scale one): every
