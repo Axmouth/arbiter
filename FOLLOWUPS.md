@@ -354,8 +354,12 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[PLANNED]` Node-management endpoints + a cluster-join protocol.
 - `[PLANNED]` Per-node config via the admin UI; per-node dashboard (`node/src/main.rs`).
 - `[PLANNED]` The cluster of TODOs in `api/src/routes.rs` (auth/endpoints).
-- `[PLANNED]` Role-gate destructive admin endpoints (e.g. `runs/prune`) once role checks
-  exist; today they only require auth.
+- `[DONE]` Role checks on every endpoint (see `TENANCY.md` section 3): writes need
+  Operator or Admin, pruning and runtime settings need the system admin, user management
+  is limited to the admin's own scope. `[PLANNED]` make a role change or a deleted user
+  take effect at once (role and tenant are read from the 12-hour session token today).
+  `[PLANNED]` keep the last system admin from being demoted (it already cannot delete
+  itself).
 - `[PLANNED]` API access tokens / PATs for programmatic API + Swagger UI use (alongside the
   JWT login flow).
 - `[PLANNED]` Reenact-run endpoint: re-run a past run from its stored `config_snapshot`
@@ -555,10 +559,14 @@ password would be persisted in `job_runs.config_snapshot`. Plan:
   the JWT. The no-plaintext rule (I4) is enforced by type: `SecretMetaResponse` has no
   value field. `[DONE]` UI: a secrets panel (`web-ui` `/secrets`) lists metadata and
   creates/deletes; values are write-only (a create form, never shown back).
-  `[PLANNED]` Role-gate writes to Operator+ (today any authenticated caller in scope can
-  write, matching the rest of the API).
+  `[DONE]` Writes need Operator or Admin, like the rest of the API.
 - `[PLANNED]` HTTP auth and SSH configs should reuse the same secret store when they land.
 - `[PLANNED]` Decisions to confirm: encryption crate (e.g. `chacha20poly1305`/`aes-gcm`),
+- `[BUG]` A connection (DB config) is unique on host + port + username + database across
+  all tenants, and deleted ones still count (`pgsql_configs` / `mysql_configs`, both
+  stores). So a second tenant cannot register the database another tenant uses, a deleted
+  connection cannot be added again, and both fail as a 500 with the database's error text.
+  Wanted: unique per tenant among connections that are not deleted, and a 409 that says so.
   master-key source, and the enforcing conformance angle (assert resolved snapshots never
   embed plaintext secrets).
 - `[PLANNED]` Key management + rotation is a **distributed** problem (not a scale one): every

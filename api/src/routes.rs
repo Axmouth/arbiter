@@ -1,4 +1,4 @@
-use crate::auth::jwt::AuthClaims;
+use crate::auth::jwt::{AuthClaims, SystemAdminRequired, WriterRequired};
 use crate::extractors::ValidatedJson;
 use crate::extractors::ValidatedPath;
 use crate::extractors::ValidatedQuery;
@@ -16,6 +16,7 @@ use chrono::Duration;
 use chrono::Timelike;
 use chrono::Utc;
 use arbiter_core::ArbiterError;
+use arbiter_core::JobRunState;
 use arbiter_core::MisfirePolicy;
 use arbiter_core::RunCounts;
 use arbiter_core::RunFilter;
@@ -57,7 +58,7 @@ async fn job_scope_error(
 #[axum::debug_handler]
 pub async fn create_job(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedJson(req): ValidatedJson<CreateJobRequest>,
 ) -> Result<ApiResponse<JobSpec>, StatusCode> {
     // validate cron
@@ -269,7 +270,7 @@ pub async fn get_job_env(
 #[axum::debug_handler]
 pub async fn set_job_env(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
     ValidatedJson(req): ValidatedJson<SetJobEnvRequest>,
 ) -> Result<ApiResponse<()>, StatusCode> {
@@ -298,7 +299,7 @@ pub async fn set_job_env(
 #[axum::debug_handler]
 pub async fn update_job(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
     ValidatedJson(req): ValidatedJson<UpdateJobRequest>,
 ) -> Result<ApiResponse<JobSpec>, StatusCode> {
@@ -360,7 +361,7 @@ pub async fn update_job(
 #[axum::debug_handler]
 pub async fn delete_job(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
     if let Some((sc, code, msg)) = job_scope_error(&state, job_id, claims.scope()).await {
@@ -387,7 +388,7 @@ pub async fn delete_job(
 #[axum::debug_handler]
 pub async fn enable_job(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
     if let Some((sc, code, msg)) = job_scope_error(&state, job_id, claims.scope()).await {
@@ -414,7 +415,7 @@ pub async fn enable_job(
 #[axum::debug_handler]
 pub async fn disable_job(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
     if let Some((sc, code, msg)) = job_scope_error(&state, job_id, claims.scope()).await {
@@ -442,7 +443,7 @@ pub async fn disable_job(
 #[axum::debug_handler]
 pub async fn run_job_now(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(job_id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<JobRun>, StatusCode> {
     if let Some((sc, code, msg)) = job_scope_error(&state, job_id, claims.scope()).await {
@@ -459,7 +460,7 @@ pub async fn run_job_now(
     }
 }
 
-// TODO: consider gating this to admin/operator roles once role checks are in place.
+// Pruning deletes run history of every tenant, so only the platform owner may ask for it.
 #[utoipa::path(
     post,
     path = "/runs/prune",
@@ -467,12 +468,14 @@ pub async fn run_job_now(
         ("older_than_days" = Option<u32>, Query, description = "Delete terminal runs older than this many days (default 30)")
     ),
     responses(
-        (status = 200, body = ApiResponse<u64>, description = "Number of runs pruned")
+        (status = 200, body = ApiResponse<u64>, description = "Number of runs pruned"),
+        (status = 403, description = "System admin only")
     )
 )]
 #[axum::debug_handler]
 pub async fn prune_runs(
     State(state): State<AppState>,
+    SystemAdminRequired(_claims): SystemAdminRequired,
     ValidatedQuery(params): ValidatedQuery<PruneRunsQuery>,
 ) -> Result<ApiResponse<u64>, StatusCode> {
     let cutoff = Utc::now() - Duration::days(params.older_than_days.unwrap_or(30) as i64);
@@ -491,16 +494,45 @@ pub async fn prune_runs(
     path = "/runs/{id}/cancel",
     responses(
         (status = 204, description = "Run cancelled"),
-        (status = 404, description = "Run not found")
+        (status = 403, description = "Needs the operator or admin role"),
+        (status = 404, description = "Run not found"),
+        (status = 409, description = "The run is no longer queued")
     )
 )]
 #[axum::debug_handler]
 pub async fn cancel_run(
     State(state): State<AppState>,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(run_id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
+    // The store cancels by run id alone, so the scoped read is what keeps a caller from
+    // cancelling a run of another tenant. A run outside the scope looks missing.
+    let not_cancellable = || {
+        ApiResponse::error(
+            StatusCode::CONFLICT,
+            "not_cancellable",
+            "Only a queued run can be cancelled",
+        )
+    };
+    match state.store.get_run(run_id, claims.scope()).await {
+        Ok(Some(run)) if matches!(run.state, JobRunState::Queued) => {}
+        Ok(Some(_)) => return Ok(not_cancellable()),
+        Ok(None) => {
+            return Ok(ApiResponse::error(StatusCode::NOT_FOUND, "not_found", "Run not found"));
+        }
+        Err(e) => {
+            return Ok(ApiResponse::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                e.to_string(),
+            ));
+        }
+    }
     match state.store.cancel_run(run_id).await {
         Ok(()) => Ok(ApiResponse::ok((), StatusCode::NO_CONTENT)),
+        // The run was queued a moment ago, so the store refusing means a worker claimed it
+        // in between.
+        Err(ArbiterError::ValidationError(_)) => Ok(not_cancellable()),
         Err(e) => Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "db_error",
@@ -513,13 +545,24 @@ pub async fn cancel_run(
     get,
     path = "/settings",
     responses(
-        (status = 200, body = ApiResponse<Vec<Setting>>)
+        (status = 200, body = ApiResponse<Vec<Setting>>),
+        (status = 403, description = "System users only")
     )
 )]
 #[axum::debug_handler]
 pub async fn list_settings(
     State(state): State<AppState>,
+    AuthClaims(claims): AuthClaims,
 ) -> Result<ApiResponse<Vec<Setting>>, StatusCode> {
+    // Runtime settings belong to the platform, not to a tenant. Any system user may read
+    // them; a tenant user may not.
+    if claims.scope().is_some() {
+        return Ok(ApiResponse::error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Runtime settings are visible to system users only",
+        ));
+    }
     match state.store.list_settings().await {
         Ok(settings) => Ok(ApiResponse::ok(settings, StatusCode::OK)),
         Err(e) => Ok(ApiResponse::error(
@@ -530,18 +573,20 @@ pub async fn list_settings(
     }
 }
 
-// TODO: validate/whitelist setting keys; gate to admin/operator roles once available.
+// TODO: validate/whitelist setting keys.
 #[utoipa::path(
     put,
     path = "/settings/{key}",
     request_body = SetSettingRequest,
     responses(
-        (status = 200, description = "Setting updated")
+        (status = 200, description = "Setting updated"),
+        (status = 403, description = "System admin only")
     )
 )]
 #[axum::debug_handler]
 pub async fn set_setting(
     State(state): State<AppState>,
+    SystemAdminRequired(_claims): SystemAdminRequired,
     ValidatedPath(key): ValidatedPath<String>,
     ValidatedJson(req): ValidatedJson<SetSettingRequest>,
 ) -> Result<ApiResponse<()>, StatusCode> {

@@ -28,3 +28,7 @@ utoipa = { version = "5.4", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-axum = "0.2"
 utoipa-swagger-ui = { version = "9.0", features = ["axum", "vendored"] }
 utoipa-redoc = "6.0"
+
+[dev-dependencies]
+arbiter-store-sqlite = { path = "../store-sqlite" }
+tower = { version = "0.5", features = ["util"] }

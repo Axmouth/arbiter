@@ -105,7 +105,12 @@ at claim time:
 - `tenant_id` on jobs / runs / secrets / db-configs; enforced end to end (list/get/create
   filter by scope; cross-tenant get returns 404; secret isolation I7). JWT claims carry the
   tenant; system scope (None) sees all. Worker/scheduler run as system scope.
-- Gaps: `cancel_run` is run-keyed and not yet tenant-scoped.
+- Level is enforced in the API: viewers read only; operators and admins write inside
+  their scope (jobs, runs, secrets, connections); admins manage users, a tenant admin only
+  its own tenant's; runtime settings and pruning need the system admin. 403 for a missing
+  level, 404 for anything outside the caller's scope. Full table in `TENANCY.md` section 3.
+- Gaps: role and tenant live in the 12-hour session token, so a role change or a deleted
+  user takes effect when that token runs out.
 
 ## Configuration
 
@@ -182,6 +187,8 @@ enforces them. See its README.
 ## Testing
 
 - `arbiter-store-tests`: 146 backend conformance cases (both backends).
+- `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
+  scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker

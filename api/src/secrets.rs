@@ -8,7 +8,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use uuid::Uuid;
 
-use crate::auth::jwt::{AdminRequired, AuthClaims};
+use crate::auth::jwt::{AdminRequired, AuthClaims, WriterRequired};
 use crate::extractors::{ValidatedJson, ValidatedPath};
 use crate::requests::CreateSecretRequest;
 use crate::responses::{ApiResponse, RotateKekResponse, SecretMetaResponse};
@@ -27,7 +27,7 @@ use crate::state::AppState;
 #[axum::debug_handler]
 pub async fn create_secret(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedJson(req): ValidatedJson<CreateSecretRequest>,
 ) -> Result<ApiResponse<SecretMetaResponse>, StatusCode> {
     if req.name.trim().is_empty() {
@@ -224,7 +224,7 @@ pub async fn rotation_stream(
 #[axum::debug_handler]
 pub async fn delete_secret(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
     // Scope guard: a tenant caller may only delete a secret in its own tenant.

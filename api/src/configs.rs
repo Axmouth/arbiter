@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use arbiter_core::SharedDbConfig;
 use uuid::Uuid;
 
-use crate::auth::jwt::AuthClaims;
+use crate::auth::jwt::{AuthClaims, WriterRequired};
 use crate::extractors::{ValidatedJson, ValidatedPath};
 use crate::requests::{CreateDbConfigRequest, UpdateDbConfigRequest};
 use crate::responses::ApiResponse;
@@ -34,7 +34,7 @@ async fn config_scope_error(
 #[axum::debug_handler]
 pub async fn create_db_config(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedJson(req): ValidatedJson<CreateDbConfigRequest>,
 ) -> Result<ApiResponse<SharedDbConfig>, StatusCode> {
     match state
@@ -123,7 +123,7 @@ pub async fn get_db_config(
 #[axum::debug_handler]
 pub async fn update_db_config(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
     ValidatedJson(req): ValidatedJson<UpdateDbConfigRequest>,
 ) -> Result<ApiResponse<SharedDbConfig>, StatusCode> {
@@ -163,7 +163,7 @@ pub async fn update_db_config(
 #[axum::debug_handler]
 pub async fn delete_db_config(
     State(state): State<AppState>,
-    AuthClaims(claims): AuthClaims,
+    WriterRequired(claims): WriterRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
     if let Some((sc, code, msg)) = config_scope_error(&state, id, claims.scope()).await {
