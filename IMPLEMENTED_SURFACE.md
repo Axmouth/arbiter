@@ -204,7 +204,8 @@ request), Workers, Sign in, and an
 API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
 A Settings section holds the administration pages, each a list beside the form that adds to
 it: Connections (the DB configs; the password picks a secret or creates one in place),
-Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
+Secrets, Alerts (where failed runs are reported, with a test button and each alert's recent
+messages), Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
 key with live progress). Tabs, forms and buttons are offered by role and scope, as the
 server enforces them: a viewer sees no control that changes anything. See its README.
 

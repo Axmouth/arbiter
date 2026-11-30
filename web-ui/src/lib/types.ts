@@ -41,6 +41,13 @@ export type { UpdateUserRequest } from '../backend-types/UpdateUserRequest'
 export type { User } from '../backend-types/User'
 export type { UserRole } from '../backend-types/UserRole'
 export type { WorkerRecord } from '../backend-types/WorkerRecord'
+export type { CreateNotificationRuleRequest } from '../backend-types/CreateNotificationRuleRequest'
+export type { DeliveryState } from '../backend-types/DeliveryState'
+export type { EventKind } from '../backend-types/EventKind'
+export type { EventPayload } from '../backend-types/EventPayload'
+export type { NotificationDelivery } from '../backend-types/NotificationDelivery'
+export type { NotificationRule } from '../backend-types/NotificationRule'
+export type { UpdateNotificationRuleRequest } from '../backend-types/UpdateNotificationRuleRequest'
 
 // ts-rs maps Rust's 64-bit integers to bigint, but they travel as plain JSON numbers and
 // JSON.parse yields number. The values here (chunk sequence numbers, byte counts) stay far

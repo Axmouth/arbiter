@@ -2,6 +2,7 @@ import type {
   ApiResponse,
   CreateDbConfigRequest,
   CreateJobRequest,
+  CreateNotificationRuleRequest,
   CreateSecretRequest,
   CreateTenantRequest,
   CreateUserRequest,
@@ -10,6 +11,8 @@ import type {
   JobSpec,
   ListRunsQuery,
   NodeKeyResponse,
+  NotificationDelivery,
+  NotificationRule,
   RotateKekResponse,
   RunCounts,
   RunCountsQuery,
@@ -19,6 +22,7 @@ import type {
   Tenant,
   UpdateDbConfigRequest,
   UpdateJobRequest,
+  UpdateNotificationRuleRequest,
   UpdateUserRequest,
   User,
   WorkerRecord,
@@ -140,6 +144,20 @@ export const createDbConfig = (config: CreateDbConfigRequest) =>
 export const updateDbConfig = (configId: string, changes: Partial<UpdateDbConfigRequest>) =>
   request<SharedDbConfig>('PATCH', `/api/v1/db-configs/${id(configId)}`, { body: changes })
 export const deleteDbConfig = (configId: string) => request<void>('DELETE', `/api/v1/db-configs/${id(configId)}`)
+
+// Alerts, which the server calls notification rules: where a failed run is reported. A test
+// is queued and sent from a worker node, so its outcome shows up in the rule's deliveries.
+export const listNotificationRules = () => request<NotificationRule[]>('GET', '/api/v1/notification-rules')
+export const createNotificationRule = (rule: CreateNotificationRuleRequest) =>
+  request<NotificationRule>('POST', '/api/v1/notification-rules', { body: rule })
+export const updateNotificationRule = (ruleId: string, changes: Partial<UpdateNotificationRuleRequest>) =>
+  request<NotificationRule>('PATCH', `/api/v1/notification-rules/${id(ruleId)}`, { body: changes })
+export const deleteNotificationRule = (ruleId: string) =>
+  request<void>('DELETE', `/api/v1/notification-rules/${id(ruleId)}`)
+export const testNotificationRule = (ruleId: string) =>
+  request<NotificationDelivery>('POST', `/api/v1/notification-rules/${id(ruleId)}/test`)
+export const listNotificationDeliveries = (ruleId: string) =>
+  request<NotificationDelivery[]>('GET', `/api/v1/notification-rules/${id(ruleId)}/deliveries`)
 
 // Secrets. Values are write-only: the server encrypts them and no call returns one.
 // Creating a secret under an existing name replaces its value.

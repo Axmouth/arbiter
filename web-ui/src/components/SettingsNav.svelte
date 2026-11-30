@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type SettingsTab = 'connections' | 'secrets' | 'users' | 'tenants' | 'keyholders'
+  export type SettingsTab = 'connections' | 'secrets' | 'alerts' | 'users' | 'tenants' | 'keyholders'
 </script>
 
 <script lang="ts">
@@ -14,6 +14,7 @@
     [
       { id: 'connections', label: 'Connections', show: true },
       { id: 'secrets', label: 'Secrets', show: true },
+      { id: 'alerts', label: 'Alerts', show: true },
       { id: 'users', label: 'Users', show: isAdmin() },
       { id: 'tenants', label: 'Tenants', show: isAdmin() },
       { id: 'keyholders', label: 'Keyholders', show: isSystemAdmin() },
@@ -25,7 +26,7 @@
   <div class="pagehd" style="border-bottom: 0; padding-bottom: 8px">
     <div>
       <h1>Settings</h1>
-      <div class="sub">What jobs can reach, and who can reach Arbiter</div>
+      <div class="sub">What jobs can reach, who hears when they fail, and who can reach Arbiter</div>
     </div>
   </div>
   <nav class="tabs" aria-label="Settings sections" style="border-bottom: 0">

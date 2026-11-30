@@ -117,3 +117,19 @@
   font-size: 14px;
   color: var(--tx);
 }
+
+.t-alerts {
+  min-width: 860px;
+}
+
+.t-alerts .tr {
+  grid-template-columns: minmax(130px, 1.2fr) minmax(180px, 2fr) minmax(110px, 1fr) minmax(90px, 0.9fr) 290px;
+}
+
+.t-sends {
+  min-width: 720px;
+}
+
+.t-sends .tr {
+  grid-template-columns: 130px minmax(160px, 1.4fr) 150px 56px minmax(160px, 1.6fr);
+}
