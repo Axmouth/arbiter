@@ -507,7 +507,12 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   runs its script on every open with `IF NOT EXISTS`, which adds new tables and indexes
   but never changes a table that is already there. Needed before anyone is asked to keep
   data across an upgrade: versioned migrations for both backends, applied at start.
-  Changes waiting on this so far: `job_runner_shell.timeout_sec`, the per-tenant unique
+  Until then `docker/upgrade_existing_database.sql` holds every change since the first
+  release of the schema, written to be run by hand against a database at any earlier
+  state, and safe to run again. A schema change that alters an existing database adds its
+  counterpart there in the same commit. It was checked by upgrading a database built
+  from the old schema and comparing it with a fresh one.
+  Changes it carries so far: `job_runner_shell.timeout_sec`, the per-tenant unique
   indexes on connections (replacing a table constraint), `job_runs_running_job_idx`
   (an index only: without it claims are correct but count a job's whole history), and
   the three notification tables with their indexes (`events`, `notification_rules`,

@@ -1,3 +1,7 @@
+-- An empty database gets this whole file. A database that already holds data does not:
+-- a change here that alters existing tables, or adds one, needs its counterpart in
+-- ../upgrade_existing_database.sql, in the same commit.
+
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 ----------------------------
