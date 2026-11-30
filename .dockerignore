@@ -1,7 +1,17 @@
 target/
 .git/
 **/node_modules/
-web-ui/
 ui_dist/
 *.log
 *.db
+
+# Local state and secrets. None of it belongs in a build, and a running node keeps some of
+# these files locked, which stops the build while it reads the context.
+.dev/
+data/
+.env
+arbiter.toml
+config/arbiter.toml
+node_identity.json
+worker-id
+.claude/

@@ -441,13 +441,14 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 
 ## 10. CI / Docker follow-ups
 
-- `[PLANNED]` Add a `/health` endpoint and a Dockerfile `HEALTHCHECK` (omitted until the
-  route exists). (Note: an API `/health` route already exists; wire the Docker
-  healthcheck to it.)
+- `[DONE]` Dockerfile `HEALTHCHECK` against `/health`. It passes for a node started with
+  `ARBITER_ROLES_API=false`. A node whose api role is turned off in a config file is not
+  detected and needs the check disabled where the container is run.
 - `[PLANNED]` A tag/release workflow (publish versioned images/binaries on git tags).
-- `[PLANNED]` Build and embed the web-ui SPA into the `arbiter-node` image. The image
-  carries only the binary, and `ui_dist` is not in the repository, so a container has no
-  interface until the Dockerfile gains a Node build stage that produces it.
+- `[DONE]` The image carries the web interface: a Node stage builds `web-ui` and the result
+  is copied to `/app/ui_dist`, where the api role serves it. `[PLANNED]` the Rust stage
+  copies the whole repository, so a change to the interface alone still rebuilds the
+  binary; copy only the workspace there to keep that layer cached.
 
 ## 11. Schema (`docker/init/000_schema.sql`)
 
