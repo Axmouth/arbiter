@@ -1,23 +1,29 @@
 <script lang="ts" module>
-  export type Camera = 'overview' | 'jobs' | 'runs' | 'workers' | 'login'
+  export type Camera = 'page' | 'login'
 </script>
 
 <script lang="ts">
   import '../theme/board.css'
 
-  let { calm = false, camera = 'overview' }: { calm?: boolean; camera?: Camera } = $props()
+  let { camera = 'page' }: { camera?: Camera } = $props()
 </script>
 
 <!--
   The floor is drawn in a group with the transform matrix(1 .5 -1 .5 tx ty), a 2:1 isometric
   projection, so horizontal and vertical path commands run along the two floor axes.
   Upright shapes (module sides, beams, the cube) are drawn directly in screen space.
+
+  The drawing is shown at its own size, one unit to a pixel, centered on the page (see
+  board.css). The top edge of a page's first panel is 136px down, so that is the line the
+  top of the drawing is composed against: the first module and the chip straddle it, and
+  the one junction near it sits on it. A junction or pad drawn above that line would stand
+  alone in the strip under the header.
 -->
-<div class="scn cam-{camera}" class:calm aria-hidden="true">
+<div class="scn cam-{camera}" aria-hidden="true">
   <svg viewBox="0 0 1440 1700" preserveAspectRatio="xMidYMin slice">
     <defs>
       <pattern id="board-grid" width="40" height="40" patternUnits="userSpaceOnUse"><path class="gr" d="M40 0H0V40" fill="none" stroke-opacity=".4" stroke-width="1"/></pattern>
-      <filter id="board-blur" filterUnits="userSpaceOnUse" x="-400" y="0" width="2240" height="1700"><feGaussianBlur stdDeviation="6"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 2 0"/></filter>
+      <filter id="board-blur" filterUnits="userSpaceOnUse" x="-640" y="0" width="2720" height="1700"><feGaussianBlur stdDeviation="6"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 2 0"/></filter>
       <linearGradient id="board-beam" gradientUnits="userSpaceOnUse" x1="0" y1="-6" x2="0" y2="-102"><stop offset="0" stop-color="#c29bff" stop-opacity=".9"/><stop offset=".45" stop-color="#8d5cff" stop-opacity=".4"/><stop offset="1" stop-color="#8d5cff" stop-opacity="0"/></linearGradient>
       <linearGradient id="board-beamline" gradientUnits="userSpaceOnUse" x1="0" y1="-6" x2="0" y2="-102"><stop offset="0" stop-color="#efe6ff" stop-opacity=".95"/><stop offset="1" stop-color="#efe6ff" stop-opacity="0"/></linearGradient>
       <linearGradient id="board-cube" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="-134"><stop offset="0" stop-color="#9a68ff" stop-opacity=".9"/><stop offset="1" stop-color="#c9a8ff" stop-opacity=".4"/></linearGradient>
@@ -42,7 +48,7 @@
         <path class="w k2" d="M380 210V14"/>
         <path class="w k7" d="M380 270V388Q380 400 368 400H140"/>
         <path class="w k6" d="M180 -130V-14"/>
-        <path class="w k8" d="M-300 170V28"/>
+        <path class="w k8" d="M-300 170V112Q-300 100 -288 100H-228Q-216 100 -216 88V28"/>
         <path class="w k1" d="M-170 620H-28"/>
         <path class="w k4" d="M530 700H786"/>
         <path class="w k6" d="M500 670V14"/>
@@ -84,7 +90,7 @@
         <circle cx="110" cy="220" r="5.5"/><circle cx="140" cy="190" r="5.5"/><circle cx="140" cy="250" r="5.5"/><circle cx="140" cy="430" r="5.5"/><circle cx="110" cy="460" r="5.5"/><circle cx="380" cy="210" r="5.5"/><circle cx="380" cy="270" r="5.5"/><circle cx="180" cy="-130" r="5.5"/><circle cx="-300" cy="170" r="5.5"/><circle cx="-170" cy="620" r="5.5"/><circle cx="530" cy="700" r="5.5"/><circle cx="500" cy="670" r="5.5"/><circle cx="120" cy="950" r="5.5"/><circle cx="750" cy="520" r="5.5"/><circle cx="420" cy="1130" r="5.5"/><circle cx="900" cy="1010" r="5.5"/><circle cx="1100" cy="790" r="5.5"/><circle cx="730" cy="1500" r="5.5"/><circle cx="1300" cy="1270" r="5.5"/><circle cx="1000" cy="1670" r="5.5"/><circle cx="1560" cy="1210" r="5.5"/>
       </g>
       <g class="jt">
-        <circle cx="28" cy="220" r="4.5"/><circle cx="28" cy="460" r="4.5"/><circle cx="380" cy="14" r="4.5"/><circle cx="140" cy="400" r="4.5"/><circle cx="180" cy="-14" r="4.5"/><circle cx="-300" cy="28" r="4.5"/><circle cx="-28" cy="620" r="4.5"/><circle cx="786" cy="700" r="4.5"/><circle cx="500" cy="14" r="4.5"/><circle cx="120" cy="914" r="4.5"/><circle cx="786" cy="520" r="4.5"/><circle cx="420" cy="914" r="4.5"/><circle cx="900" cy="914" r="4.5"/><circle cx="1100" cy="886" r="4.5"/><circle cx="786" cy="1500" r="4.5"/><circle cx="1300" cy="914" r="4.5"/><circle cx="1000" cy="914" r="4.5"/><circle cx="1560" cy="914" r="4.5"/>
+        <circle cx="28" cy="220" r="4.5"/><circle cx="28" cy="460" r="4.5"/><circle cx="380" cy="14" r="4.5"/><circle cx="140" cy="400" r="4.5"/><circle cx="180" cy="-14" r="4.5"/><circle cx="-216" cy="28" r="4.5"/><circle cx="-28" cy="620" r="4.5"/><circle cx="786" cy="700" r="4.5"/><circle cx="500" cy="14" r="4.5"/><circle cx="120" cy="914" r="4.5"/><circle cx="786" cy="520" r="4.5"/><circle cx="420" cy="914" r="4.5"/><circle cx="900" cy="914" r="4.5"/><circle cx="1100" cy="886" r="4.5"/><circle cx="786" cy="1500" r="4.5"/><circle cx="1300" cy="914" r="4.5"/><circle cx="1000" cy="914" r="4.5"/><circle cx="1560" cy="914" r="4.5"/>
       </g>
     </g>
 
