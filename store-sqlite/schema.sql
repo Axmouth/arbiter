@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS job_runs (
 
 CREATE UNIQUE INDEX IF NOT EXISTS job_runs_unique_run ON job_runs(job_id, scheduled_for);
 
+-- Serves the count behind the per-job concurrency limit, taken on every claim. Partial, so
+-- it holds only the runs in progress and not a job's whole history.
+CREATE INDEX IF NOT EXISTS job_runs_running_job_idx ON job_runs(job_id) WHERE state = 'running';
+
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,

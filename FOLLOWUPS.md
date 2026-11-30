@@ -30,13 +30,26 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
 - `[IDEA]` Calibrate worker capacity and per-job "work weights" over time (a job's cost is
   not 1 slot uniformly). Ties into load-aware routing. Needs the benchmark harness (§6) to
   measure against.
-- `[PLANNED]` Per-job `max_concurrency` (the `JobSpec` field) is still not enforced at
-  claim. Enforcing it changes the claim contract -- the conformance suite deliberately
-  claims many runs of a `max_concurrency=1` job -- so it needs a claim rewrite on both
-  backends (PG cannot combine `FOR UPDATE` with window functions, so lock-then-filter)
-  plus best-effort handling of cross-worker races. Do it as its own pass: raise the
-  `seed_job` concurrency in existing claim cases, then add dedicated max-concurrency
-  cases.
+- `[DONE]` Per-job `max_concurrency` is enforced at claim, on both stores: a job never has
+  more runs in the running state than its limit, further due runs wait in the queue in
+  order, and runs held back by their job's limit do not use up a worker's claim limit
+  (conformance `claim::job_limit_*`, `claim::full_job_does_not_hold_up_others`,
+  `claim::raised_job_limit_*`). store-pg locks the job row for the length of a claim, so
+  that workers claiming at once cannot each start a run under the same count; store-sqlite
+  claims in one statement. The API refuses a limit below 1. A slot is held from claim
+  until the run is finalized, put off for a retry, or reclaimed, so a dead worker's runs
+  hold theirs until the reaper takes them back. Left open:
+  - `[PLANNED]` Say so where a run waits: an overdue queued run of a job at its limit
+    looks stuck on the run page and in the lists.
+  - `[IDEA]` A per-job choice for a run that comes due while the job is at its limit:
+    wait (today), or skip it. A job that takes longer than its schedule's interval
+    otherwise builds a queue that never drains. Related to the misfire policies, but a
+    different question: those are about runs the scheduler missed, this is about runs
+    that arrive on time and find the job busy.
+  - `[PLANNED]` While a run waits on its job's limit the worker rechecks every tick
+    (200 ms): `next_claimable_at` reports the waiting run as due. Harmless, since the
+    finish of a run wakes the claim loop anyway, but `next_claimable_at` could leave such
+    runs out and rely on that wake-up and the backstop.
 - `[DONE]` Misfire policies. The scheduler scans a bounded look-back window
   (`[scheduler] misfire_catchup_secs`, `0` = disabled) and applies each job's
   `MisfirePolicy` to missed fires: Skip / RunAll / Coalesce / RunImmediately (collapse
@@ -458,6 +471,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   runs its script on every open with `IF NOT EXISTS`, which adds new tables and indexes
   but never changes a table that is already there. Needed before anyone is asked to keep
   data across an upgrade: versioned migrations for both backends, applied at start.
+  Changes waiting on this so far: `job_runner_shell.timeout_sec`, the per-tenant unique
+  indexes on connections (replacing a table constraint), and `job_runs_running_job_idx`
+  (an index only: without it claims are correct but count a job's whole history).
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).

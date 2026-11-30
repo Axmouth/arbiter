@@ -439,13 +439,30 @@ impl RunStore for SqliteStore {
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>> {
         let now = Utc::now();
         let limit = limit as i64;
+        // One statement, so the count of runs in progress and the claim cannot be
+        // separated by another writer: SQLite admits one write statement at a time. Each
+        // job offers its oldest due runs up to the room its limit leaves (`place <= room`);
+        // the oldest of those across jobs are taken. Runs held back by their job's limit
+        // are dropped before the LIMIT, so they do not use it up. A limit below 1 is read
+        // as 1, as in store-pg.
         let rows = sqlx::query!(
             r#"UPDATE job_runs SET state = 'running', worker_id = ?, started_at = ?
                WHERE id IN (
-                   SELECT jr.id FROM job_runs jr JOIN jobs j ON j.id = jr.job_id
-                   WHERE jr.state = 'queued' AND jr.scheduled_for <= ?
-                     AND j.enabled = 1 AND j.deleted_at IS NULL
-                   ORDER BY jr.scheduled_for LIMIT ?
+                   SELECT c.id FROM (
+                       SELECT jr.id, jr.scheduled_for,
+                              ROW_NUMBER() OVER (
+                                  PARTITION BY jr.job_id ORDER BY jr.scheduled_for
+                              ) AS place,
+                              MAX(j.max_concurrency, 1) - (
+                                  SELECT COUNT(*) FROM job_runs r
+                                  WHERE r.job_id = j.id AND r.state = 'running'
+                              ) AS room
+                       FROM job_runs jr JOIN jobs j ON j.id = jr.job_id
+                       WHERE jr.state = 'queued' AND jr.scheduled_for <= ?
+                         AND j.enabled = 1 AND j.deleted_at IS NULL
+                   ) c
+                   WHERE c.place <= c.room
+                   ORDER BY c.scheduled_for LIMIT ?
                )
                RETURNING id AS "id!: Uuid", job_id AS "job_id!: Uuid",
                          scheduled_for AS "scheduled_for!: DateTime<Utc>", state AS "state!",

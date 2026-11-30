@@ -626,3 +626,19 @@ async fn a_taken_connection_target_is_a_conflict() {
     assert_eq!(create(&w.other_tenant_admin).await, StatusCode::OK);
     assert_eq!(create(&w.system_admin).await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_job_limit_below_one_is_refused() {
+    // A job limited to zero runs at once would be accepted and then never run.
+    let w = world().await;
+    let mut body = job_body("never-runs");
+    body["maxConcurrency"] = json!(0);
+    let create = w.status(&w.system_admin, Method::POST, "/api/v1/jobs", Some(body));
+    assert_eq!(create.await, StatusCode::BAD_REQUEST);
+
+    let job = w.job(&w.system_admin, "runs").await;
+    let path = format!("/api/v1/jobs/{job}");
+    let set = |limit: u32| w.status(&w.system_admin, Method::PATCH, &path, Some(json!({ "maxConcurrency": limit })));
+    assert_eq!(set(0).await, StatusCode::BAD_REQUEST);
+    assert_eq!(set(3).await, StatusCode::OK);
+}

@@ -849,20 +849,79 @@ impl RunStore for PgStore {
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>> {
         let mut tx = self.pool.begin().await?;
 
-        // Step 1: lock and pick candidate runs
+        // Step 1: lock the jobs to claim for. The job row is the lock that makes the
+        // per-job limit hold across workers: only the transaction holding it may move one
+        // of that job's runs to running, so the count taken in step 2 cannot be overtaken
+        // by another claim. Locking the candidate runs instead (the earlier approach) let
+        // two workers each lock a different run of the same job and both start theirs.
+        // Checking the run's state at the update is not enough either: two claims that
+        // read the queue at different moments can see different oldest runs for a job
+        // (an older run arrives in between), each under a count of zero.
+        //
+        // SKIP LOCKED: a job another worker is claiming for is left to that worker rather
+        // than waited on. NO KEY UPDATE: the scheduler's run inserts take a key-share lock
+        // on the job row through the foreign key, and must not queue behind a claim.
+        //
+        // The running count here only keeps full jobs from using up the limit. It is read
+        // from this statement's snapshot, which may predate another worker's commit, so it
+        // decides nothing; step 2 counts again once the locks are held.
+        let jobs: Vec<Uuid> = sqlx::query_scalar!(
+            r#"
+            SELECT j.id
+            FROM jobs j
+            JOIN (
+                SELECT job_id, MIN(scheduled_for) AS first_due
+                FROM job_runs
+                WHERE state = 'queued' AND scheduled_for <= now()
+                GROUP BY job_id
+            ) due ON due.job_id = j.id
+            WHERE j.enabled = TRUE
+              AND j.deleted_at IS NULL
+              AND (SELECT COUNT(*) FROM job_runs r
+                   WHERE r.job_id = j.id AND r.state = 'running')
+                  < GREATEST(j.max_concurrency, 1)
+            ORDER BY due.first_due
+            LIMIT $1
+            FOR NO KEY UPDATE OF j SKIP LOCKED
+            "#,
+            limit as i64
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Step 2: a new statement, so its snapshot is taken with the job locks held and
+        // includes every claim committed before them. Each job offers its oldest due runs
+        // up to the room it has left; the oldest of those across jobs are taken. A limit
+        // below 1 is read as 1, so that a stray zero cannot park a job for good.
+        //
+        // No lock on the run rows: PostgreSQL does not allow FOR UPDATE with a window
+        // function. The update below checks the state again instead, which covers a run
+        // cancelled in between.
         let candidates = sqlx::query!(
             r#"
-            SELECT jr.id, jr.job_id, jr.scheduled_for
-            FROM job_runs jr
-            JOIN jobs j ON j.id = jr.job_id
-            WHERE jr.state = 'queued'
-              AND jr.scheduled_for <= now()
-              AND j.enabled = TRUE
-              AND j.deleted_at IS NULL
-            ORDER BY jr.scheduled_for
-            FOR UPDATE SKIP LOCKED
-            LIMIT $1
+            SELECT c.id AS "id!", c.job_id AS "job_id!", c.scheduled_for AS "scheduled_for!"
+            FROM (
+                SELECT jr.id, jr.job_id, jr.scheduled_for,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY jr.job_id ORDER BY jr.scheduled_for
+                       ) AS place
+                FROM job_runs jr
+                WHERE jr.job_id = ANY($1)
+                  AND jr.state = 'queued'
+                  AND jr.scheduled_for <= now()
+            ) c
+            JOIN jobs j ON j.id = c.job_id
+            WHERE c.place <= GREATEST(j.max_concurrency, 1)
+                  - (SELECT COUNT(*) FROM job_runs r
+                     WHERE r.job_id = j.id AND r.state = 'running')
+            ORDER BY c.scheduled_for
+            LIMIT $2
             "#,
+            &jobs,
             limit as i64
         )
         .fetch_all(&mut *tx)
@@ -892,7 +951,7 @@ impl RunStore for PgStore {
                     worker_id = $2,
                     started_at = now(),
                     config_snapshot = $3
-                WHERE id = $1
+                WHERE id = $1 AND state = 'queued'
                 RETURNING
                     id,
                     job_id,
@@ -908,8 +967,10 @@ impl RunStore for PgStore {
                 worker_id,
                 snapshot_json,
             )
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+            // No longer queued: cancelled after step 2 read it. It is not this claim's.
+            let Some(rec) = rec else { continue };
 
             let state = rec.state.parse::<JobRunState>().map_err(|e| {
                 tracing::error!(

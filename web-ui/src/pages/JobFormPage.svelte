@@ -442,11 +442,24 @@
         <div class="row2">
           <div class="fld">
             <label for="job-concurrency">Max concurrency</label>
-            <input class="in" id="job-concurrency" type="number" min="1" step="1" required bind:value={maxConcurrency} />
+            <input
+              class="in"
+              id="job-concurrency"
+              type="number"
+              min="1"
+              step="1"
+              required
+              aria-describedby="job-concurrency-hint"
+              bind:value={maxConcurrency}
+            />
+            <div class="hint" id="job-concurrency-hint">
+              Runs of this job in progress at once. Further runs wait their turn.
+            </div>
           </div>
           <div class="fld">
             <span class="lab">Misfire policy</span>
             <Dropdown options={misfireOptions} bind:value={misfire} label="Misfire policy" />
+            <div class="hint">{misfireHelp}</div>
           </div>
           {#if misfire === 'runIfLateWithin'}
             <div class="fld">
@@ -455,7 +468,6 @@
             </div>
           {/if}
         </div>
-        <div class="hint">{misfireHelp}</div>
 
         <h2 class="sec">If a run fails</h2>
         <div class="row2">
