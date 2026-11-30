@@ -48,6 +48,34 @@ Scoping lives in the **store queries**, not only in the API, so it cannot be byp
   secrets in its own tenant.
 - A tenant caller cannot escalate scope (cannot pass a tenant other than their own).
 
+**Level** is enforced in the API, by extractors in `api/src/auth/jwt.rs` that refuse a
+request before its handler runs:
+
+| action | who |
+|---|---|
+| read jobs, runs, run output, workers, secret names, connections | any signed-in user, inside their scope |
+| create / edit / delete / enable / disable / run a job, set its env; cancel a run; create / delete a secret; create / edit / delete a connection | Admin or Operator (`WriterRequired`), inside their scope |
+| list / create / edit / delete users | Admin (`AdminRequired`); a tenant admin reaches only its own tenant's users |
+| list tenants | Admin; a tenant admin sees only its own |
+| create a tenant; node keys; replace the encryption key | system Admin |
+| read runtime settings | any system user |
+| write a runtime setting; prune run history | system Admin (`SystemAdminRequired`) |
+
+Notes on the table:
+
+- A refused level answers 403. Something outside the caller's scope answers 404, the same
+  as something that does not exist, so a tenant cannot learn what other tenants hold.
+- System users, and users of other tenants, are outside a tenant admin's scope. Without
+  that a tenant admin could set a system admin's password and take over the platform.
+- `cancel_run` is keyed by run id in the store. The handler first reads the run inside the
+  caller's scope, which is what stops a cancel across tenants.
+- An account cannot delete itself.
+- Pruning and runtime settings act on every tenant at once, which is why a system operator
+  is not enough for them.
+- Role and tenant travel in the session token, which lasts 12 hours. A changed role, or a
+  deleted user, keeps its old access until that token runs out.
+- `api/src/permission_tests.rs` runs this table against the real routers.
+
 ## 4. Bootstrap / migration
 
 Pre-alpha, so there is no production data to migrate. The schema seeds the default tenant.
@@ -64,9 +92,8 @@ platform. Any pre-existing tenant-owned rows take the default tenant via the col
    `list_recent_runs` filter by scope; secrets are per-tenant (increment 2a). The JWT
    `Claims` carry `tenant_id` (encoded at login); handlers derive scope (`None` = system,
    `Some(t)` = tenant) and gate job mutations via a scoped `get_job`. Conformance
-   `tenant::jobs_and_runs_scoped`. Remaining gap: `cancel_run` is keyed by run id and not
-   yet tenant-scoped (needs the run's tenant). (The create-user tenant gap is closed in
-   increment 4.)
+   `tenant::jobs_and_runs_scoped`. (`cancel_run` and the create-user tenant gap were
+   closed later; see section 3 and increment 4.)
 3. **Secret isolation (I7) (done):** secrets are unique per tenant; the worker resolves a
    run's secrets within its job's tenant (`job_tenant` + `get_secret_by_name(tenant, name)`),
    fail closed. Conformance `secrets::isolated_per_tenant`.
@@ -74,15 +101,19 @@ platform. Any pre-existing tenant-owned rows take the default tenant via the col
    `GET /api/v1/tenants` (system admin sees all, tenant admin sees only their own).
    `create_user` now assigns a tenant: a system admin honors the requested `tenantId`
    (`None` = system user), a tenant admin can only create within their own tenant (no
-   scope escalation). This closes the increment-2 create-user gap. `cancel_run` tenant
-   scoping is still open (run-keyed; needs the run's tenant).
+   scope escalation). This closes the increment-2 create-user gap.
 5. **UI (partial):** tenant management (`web-ui` `/settings/tenants`) — system admins create and
    list all tenants; tenant admins see only their own; the nav link is admin-only.
    `[PLANNED]` A tenant context/picker for a system admin to view a specific tenant's
    resources needs a backend scope-override (the list endpoints derive scope from the JWT
    only, so a system caller currently always sees all tenants).
 
+6. **Levels (done):** the role half of the model is enforced (section 3). Before this any
+   signed-in user could write, a tenant admin could read and change every user, and
+   `cancel_run` crossed tenants.
+
 ## 6. Open decisions
 
-- Whether a Tenant Admin manages its own users (likely yes) and how user invitation works.
+- A Tenant Admin manages its own users (decided, enforced). How user invitation works is
+  still open.
 - Per-tenant quotas/limits (out of scope for now).

@@ -1236,14 +1236,22 @@ impl ApiStore for SqliteStore {
 
     async fn cancel_run(&self, run_id: Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query!(
-            "UPDATE job_runs SET state = 'cancelled', finished_at = ? WHERE id = ?",
+        // Only a queued run can be cancelled. Without the state guard this would also
+        // relabel a running or finished run as cancelled.
+        let res = sqlx::query!(
+            "UPDATE job_runs SET state = 'cancelled', finished_at = ? WHERE id = ? AND state = 'queued'",
             now,
             run_id
         )
         .execute(&self.pool)
         .await
         .map_err(db)?;
+        if res.rows_affected() == 0 {
+            return Err(ArbiterError::ValidationError(format!(
+                "Run {} is not in queued state or does not exist",
+                run_id
+            )));
+        }
         Ok(())
     }
 

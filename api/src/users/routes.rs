@@ -4,7 +4,7 @@ use tower_cookies::cookie::SameSite;
 use tower_cookies::{Cookie, Cookies};
 use uuid::Uuid;
 
-use crate::auth::jwt::{AdminRequired, AuthClaims, encode_jwt};
+use crate::auth::jwt::{AdminRequired, AuthClaims, Claims, encode_jwt};
 use crate::auth::{hash_password, verify_password};
 use crate::extractors::{ValidatedJson, ValidatedPath};
 use crate::responses::ApiResponse;
@@ -58,6 +58,18 @@ pub async fn login(
     Ok(ApiResponse::ok((), StatusCode::OK))
 }
 
+fn user_not_found<T: serde::Serialize>() -> ApiResponse<T> {
+    ApiResponse::error(StatusCode::NOT_FOUND, "not_found", "User not found")
+}
+
+/// Loads the user an admin wants to read or change, if that user lies inside the admin's
+/// scope. A tenant admin manages only its own tenant's users, so system users and users of
+/// other tenants are reported as missing: answering "forbidden" would confirm they exist.
+async fn user_in_scope(state: &AppState, claims: &Claims, id: Uuid) -> Option<User> {
+    let user = state.store.get_user_by_id(id).await.ok()?;
+    claims.covers(user.tenant_id).then_some(user)
+}
+
 #[utoipa::path(
     get,
     path = "/users",
@@ -69,10 +81,11 @@ pub async fn login(
 #[axum::debug_handler]
 pub async fn list_users(
     State(state): State<AppState>,
-    AdminRequired(_claims): AdminRequired,
+    AdminRequired(claims): AdminRequired,
 ) -> Result<ApiResponse<Vec<User>>, StatusCode> {
     let users = match state.store.list_users().await {
-        Ok(usrs) => usrs,
+        // The store lists every user; a tenant admin is shown its own tenant's only.
+        Ok(usrs) => usrs.into_iter().filter(|u| claims.covers(u.tenant_id)).collect(),
         Err(err) => {
             return Ok(ApiResponse::error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -95,16 +108,12 @@ pub async fn list_users(
 )]
 pub async fn get_user(
     State(state): State<AppState>,
-    AdminRequired(_claims): AdminRequired,
+    AdminRequired(claims): AdminRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<User>, StatusCode> {
-    match state.store.get_user_by_id(id).await {
-        Ok(user) => Ok(ApiResponse::ok(user, StatusCode::OK)),
-        Err(_) => Ok(ApiResponse::error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "User not found",
-        )),
+    match user_in_scope(&state, &claims, id).await {
+        Some(user) => Ok(ApiResponse::ok(user, StatusCode::OK)),
+        None => Ok(user_not_found()),
     }
 }
 
@@ -118,10 +127,15 @@ pub async fn get_user(
 )]
 pub async fn update_user(
     State(state): State<AppState>,
-    AdminRequired(_claims): AdminRequired,
+    AdminRequired(claims): AdminRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
     ValidatedJson(req): ValidatedJson<UpdateUserRequest>,
 ) -> Result<ApiResponse<User>, StatusCode> {
+    // Checked before anything is written: without it a tenant admin could set the password
+    // of a system admin and sign in as the platform owner.
+    if user_in_scope(&state, &claims, id).await.is_none() {
+        return Ok(user_not_found());
+    }
     let password_hash = req.password.map(|p| hash_password(&p));
 
     match state
@@ -149,13 +163,26 @@ pub async fn update_user(
     responses(
         (status = 204, description = "User deleted successfully"),
         (status = 404, description = "User not found"),
+        (status = 409, description = "An account cannot delete itself"),
     )
 )]
 pub async fn delete_user(
     State(state): State<AppState>,
-    AdminRequired(_claims): AdminRequired,
+    AdminRequired(claims): AdminRequired,
     ValidatedPath(id): ValidatedPath<Uuid>,
 ) -> Result<ApiResponse<()>, StatusCode> {
+    if user_in_scope(&state, &claims, id).await.is_none() {
+        return Ok(user_not_found());
+    }
+    // Deleting the account in use would leave a session that works until its token runs
+    // out, and can remove the only admin there is.
+    if id == claims.sub {
+        return Ok(ApiResponse::error(
+            StatusCode::CONFLICT,
+            "self_delete",
+            "An account cannot delete itself",
+        ));
+    }
     match state.store.delete_user(id).await {
         Ok(()) => Ok(ApiResponse::ok((), StatusCode::NO_CONTENT)),
         Err(_) => Ok(ApiResponse::error(

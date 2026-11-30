@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **144 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **146 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     `FOR UPDATE SKIP LOCKED` claim.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -105,7 +105,12 @@ at claim time:
 - `tenant_id` on jobs / runs / secrets / db-configs; enforced end to end (list/get/create
   filter by scope; cross-tenant get returns 404; secret isolation I7). JWT claims carry the
   tenant; system scope (None) sees all. Worker/scheduler run as system scope.
-- Gaps: `cancel_run` is run-keyed and not yet tenant-scoped.
+- Level is enforced in the API: viewers read only; operators and admins write inside
+  their scope (jobs, runs, secrets, connections); admins manage users, a tenant admin only
+  its own tenant's; runtime settings and pruning need the system admin. 403 for a missing
+  level, 404 for anything outside the caller's scope. Full table in `TENANCY.md` section 3.
+- Gaps: role and tenant live in the 12-hour session token, so a role change or a deleted
+  user takes effect when that token runs out.
 
 ## Configuration
 
@@ -176,12 +181,14 @@ API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE cha
 A Settings section holds the administration pages, each a list beside the form that adds to
 it: Connections (the DB configs; the password picks a secret or creates one in place),
 Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
-key with live progress). Tabs and forms are offered by role and scope, as the server
-enforces them. See its README.
+key with live progress). Tabs, forms and buttons are offered by role and scope, as the
+server enforces them: a viewer sees no control that changes anything. See its README.
 
 ## Testing
 
-- `arbiter-store-tests`: 144 backend conformance cases (both backends).
+- `arbiter-store-tests`: 146 backend conformance cases (both backends).
+- `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
+  scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
   paused time.
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker

@@ -16,6 +16,7 @@
   import { polled } from '../lib/poll.svelte'
   import { navigate } from '../lib/router.svelte'
   import { runnerTypes, type RunnerType } from '../lib/runner'
+  import { canWrite, session } from '../lib/session.svelte'
 
   // Creates a job, or edits the one with the given id. The parent recreates this component
   // when the id changes.
@@ -276,7 +277,12 @@
   {#if loadError}<p class="notice" role="alert" style="border-top: 0">Could not load the job: {loadError}</p>{/if}
 </section>
 
-{#if loading}
+{#if session.user && !canWrite()}
+  <!-- Reached by address: the pages that link here hide the link from viewers. -->
+  <section class="fg panel">
+    <div class="empty"><p>This account can view jobs but not create or change them.</p></div>
+  </section>
+{:else if loading}
   <section class="fg panel"><div class="empty"><p>Loading job</p></div></section>
 {:else if !loadError}
   <div class="cols">

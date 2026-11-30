@@ -20,6 +20,7 @@
   import { refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import { navigate } from '../lib/router.svelte'
+  import { canWrite } from '../lib/session.svelte'
   import { runnerRows } from '../lib/runner'
 
   // The parent recreates this component when the id changes, so id is fixed for its lifetime.
@@ -143,6 +144,8 @@
           </span>
         </div>
       </div>
+      <!-- A viewer gets no controls: the server refuses every one of these to that role. -->
+      {#if canWrite()}
       <div class="tools">
         <button class="btn solid" type="button" onclick={runNow} disabled={busy || !spec.enabled}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" /></svg>
@@ -156,6 +159,7 @@
           Delete
         </button>
       </div>
+      {/if}
     </div>
     {#if !spec.enabled}
       <!-- Workers only pick up runs of enabled jobs, so a run started now would wait forever. -->

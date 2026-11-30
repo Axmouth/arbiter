@@ -63,13 +63,20 @@ output and is not kept in git, so a fresh checkout has to build it once (`./dev.
   versions and checksums pinned in `package-lock.json`, and are not committed. The build
   copies the font files into `ui_dist`, which is one reason that folder is not tracked.
 
+## Roles
+
+The server decides what each account may do (`TENANCY.md`, section 3). The interface only
+mirrors that so nobody is offered a control that would be refused: `src/lib/session.svelte.ts`
+has `canWrite()` (admin or operator), `isAdmin()` and `isSystemAdmin()`. A viewer sees
+every page without its buttons and forms; the Users and Tenants tabs are for admins and
+Keyholders for the system admin.
+
 ## Known gaps
 
 - The job list finds each job's last run among the newest 500 runs, then asks once per job
   for any job not among them.
-- The Settings pages were checked as a system admin on a single node. What tenant admins,
-  operators and viewers see, and the progress of a key replacement across several nodes,
-  have not been exercised.
+- The progress of a key replacement has only been watched on a single node, not across
+  several.
 - The runtime settings the API exposes (`/settings`) have no page yet.
 - A job can be started by hand only while it is enabled, because workers skip runs of
   disabled jobs. New jobs are created disabled.

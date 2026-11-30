@@ -7,6 +7,7 @@
   import { cronDescription } from '../lib/cron.svelte'
   import { misfireLabel, plural } from '../lib/format'
   import { polled } from '../lib/poll.svelte'
+  import { canWrite } from '../lib/session.svelte'
 
   const RECENT_RUNS = 500 // newest runs read to find each job's last run
 
@@ -76,7 +77,7 @@
           style="width: 240px"
           bind:value={filter}
         />
-        <a class="btn solid" href="/jobs/new">{@render plus()}New job</a>
+        {#if canWrite()}<a class="btn solid" href="/jobs/new">{@render plus()}New job</a>{/if}
       </div>
     {/if}
   </div>
@@ -139,7 +140,9 @@
       </svg>
       <h2>No jobs yet</h2>
       <p>A job is a command, request or query that Arbiter runs on a schedule and hands to a worker.</p>
-      <a class="btn solid" href="/jobs/new" style="margin-top: 14px">{@render plus()}Create your first job</a>
+      {#if canWrite()}
+        <a class="btn solid" href="/jobs/new" style="margin-top: 14px">{@render plus()}Create your first job</a>
+      {/if}
     </div>
   {:else if !jobs.loaded}
     <div class="empty"><p>Loading jobs</p></div>

@@ -22,13 +22,19 @@ export function clearSession() {
   session.user = null
 }
 
-// Admins manage users. Within a tenant they see only that tenant.
+// Admins and operators may change jobs, runs, secrets and connections inside their scope.
+// Viewers may only read. False until the user is known, so controls appear once it is.
+export function canWrite(): boolean {
+  return session.user?.role === 'admin' || session.user?.role === 'operator'
+}
+
+// Admins also manage users. Within a tenant they see only that tenant's.
 export function isAdmin(): boolean {
   return session.user?.role === 'admin'
 }
 
-// An admin that belongs to no tenant. Only this account may create secrets and tenants,
-// rotate the encryption key, and manage which nodes hold it.
+// An admin that belongs to no tenant: the platform owner. Only this account may create
+// tenants, replace the encryption key, and manage which nodes hold it.
 export function isSystemAdmin(): boolean {
   return isAdmin() && session.user?.tenantId == null
 }

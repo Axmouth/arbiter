@@ -9,7 +9,7 @@
   import { plural } from '../../lib/format'
   import { polled } from '../../lib/poll.svelte'
   import { queryParam, setQueryParams } from '../../lib/router.svelte'
-  import { isSystemAdmin, session } from '../../lib/session.svelte'
+  import { isAdmin, isSystemAdmin, session } from '../../lib/session.svelte'
 
   const roles: { value: UserRole; label: string; can: string }[] = [
     { value: 'viewer', label: 'Viewer', can: 'Can look at jobs, runs and workers.' },
@@ -162,6 +162,10 @@
 
   <section class="fg" style="flex: 1 1 320px; min-width: 0; align-self: flex-start">
     <div class="gh"><h2>{editing ? `Edit ${editing.username}` : 'Add a user'}</h2></div>
+    {#if session.user && !isAdmin()}
+      <!-- Reached by address: the tab is only offered to admins. -->
+      <div class="pbody dim" style="font-size: 14px">Only an admin can manage users.</div>
+    {:else}
     <form onsubmit={save}>
       <div class="pbody">
         <div class="fld" style="margin-top: 0">
@@ -200,6 +204,7 @@
         <button class="btn solid" type="submit" disabled={action.busy}>{editing ? 'Save changes' : 'Add user'}</button>
       </div>
     </form>
+    {/if}
   </section>
 </div>
 

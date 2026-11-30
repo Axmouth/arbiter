@@ -12,6 +12,9 @@ mod state;
 mod tenants;
 mod users;
 
+#[cfg(test)]
+mod permission_tests;
+
 use axum::extract::ConnectInfo;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{StatusCode, header};
