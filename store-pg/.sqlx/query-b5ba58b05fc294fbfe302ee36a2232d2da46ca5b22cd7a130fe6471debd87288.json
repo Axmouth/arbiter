@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO job_runner_shell(job_id,command,working_dir,timeout_sec)\n                       VALUES ($1,$2,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5ba58b05fc294fbfe302ee36a2232d2da46ca5b22cd7a130fe6471debd87288"
+}

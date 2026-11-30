@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS job_runner_shell (
     job_id TEXT PRIMARY KEY,
     command TEXT NOT NULL,
-    working_dir TEXT
+    working_dir TEXT,
+    timeout_sec INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS job_runner_http (

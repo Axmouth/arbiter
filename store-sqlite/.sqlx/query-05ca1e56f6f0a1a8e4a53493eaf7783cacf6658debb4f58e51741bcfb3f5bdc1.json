@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO job_runner_shell (job_id, command, working_dir, timeout_sec) VALUES (?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET command = excluded.command, working_dir = excluded.working_dir, timeout_sec = excluded.timeout_sec",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "05ca1e56f6f0a1a8e4a53493eaf7783cacf6658debb4f58e51741bcfb3f5bdc1"
+}

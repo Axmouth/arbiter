@@ -127,7 +127,8 @@ CREATE TABLE job_runner_shell (
     job_id UUID PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
     command TEXT NOT NULL,
     working_dir TEXT,
-    shell_user TEXT
+    shell_user TEXT,
+    timeout_sec INT
 );
 
 CREATE TABLE job_runner_http (

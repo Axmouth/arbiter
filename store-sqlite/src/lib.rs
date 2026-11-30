@@ -85,6 +85,7 @@ fn mk_job_spec(
     misfire_policy: String,
     command: Option<String>,
     working_dir: Option<String>,
+    shell_timeout_sec: Option<i64>,
     http_method: Option<String>,
     http_url: Option<String>,
     http_headers: Option<String>,
@@ -105,6 +106,7 @@ fn mk_job_spec(
         "shell" => RunnerConfig::Shell {
             command: command.unwrap_or_default(),
             working_dir,
+            timeout_sec: shell_timeout_sec.map(|x| x as u32),
         },
         "http" => RunnerConfig::Http {
             method: http_method.unwrap_or_else(|| "GET".to_string()),
@@ -216,6 +218,7 @@ impl SqliteStore {
         let row = sqlx::query!(
             r#"SELECT j.name AS "name!", j.runner_type AS "runner_type!",
                       s.command AS "shell_command?", s.working_dir AS "shell_working_dir?",
+                      s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
                       h.headers AS "http_headers?", h.body AS "http_body?",
                       h.timeout_sec AS "http_timeout_sec?: i64",
@@ -240,6 +243,7 @@ impl SqliteStore {
             "shell" => ExecutableConfigSnapshotMeta::Shell {
                 command: row.shell_command.unwrap_or_default(),
                 working_dir: row.shell_working_dir,
+                timeout_sec: row.shell_timeout_sec.map(|x| x as u32),
                 env: self.load_env_for_job(job_id).await?,
             },
             "http" => {
@@ -295,6 +299,7 @@ impl JobStore for SqliteStore {
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
                       j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
                       s.command AS "command?", s.working_dir,
+                      s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
                       h.headers AS "http_headers?", h.body AS "http_body?",
                       h.timeout_sec AS "http_timeout_sec?: i64",
@@ -323,6 +328,7 @@ impl JobStore for SqliteStore {
                     r.misfire_policy,
                     r.command,
                     r.working_dir,
+                    r.shell_timeout_sec,
                     r.http_method,
                     r.http_url,
                     r.http_headers,
@@ -719,6 +725,7 @@ impl ApiStore for SqliteStore {
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
                       j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
                       s.command AS "command?", s.working_dir,
+                      s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
                       h.headers AS "http_headers?", h.body AS "http_body?",
                       h.timeout_sec AS "http_timeout_sec?: i64",
@@ -748,6 +755,7 @@ impl ApiStore for SqliteStore {
                 r.misfire_policy,
                 r.command,
                 r.working_dir,
+                r.shell_timeout_sec,
                 r.http_method,
                 r.http_url,
                 r.http_headers,
@@ -811,12 +819,15 @@ impl ApiStore for SqliteStore {
             RunnerConfig::Shell {
                 command,
                 working_dir,
+                timeout_sec,
             } => {
+                let timeout = timeout_sec.as_ref().map(|t| *t as i64);
                 sqlx::query!(
-                    "INSERT INTO job_runner_shell (job_id, command, working_dir) VALUES (?, ?, ?)",
+                    "INSERT INTO job_runner_shell (job_id, command, working_dir, timeout_sec) VALUES (?, ?, ?, ?)",
                     id,
                     command,
-                    working_dir
+                    working_dir,
+                    timeout
                 )
                 .execute(&self.pool)
                 .await
@@ -914,6 +925,7 @@ impl ApiStore for SqliteStore {
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
                       j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
                       s.command AS "command?", s.working_dir,
+                      s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
                       h.headers AS "http_headers?", h.body AS "http_body?",
                       h.timeout_sec AS "http_timeout_sec?: i64",
@@ -943,6 +955,7 @@ impl ApiStore for SqliteStore {
                     r.misfire_policy,
                     r.command,
                     r.working_dir,
+                    r.shell_timeout_sec,
                     r.http_method,
                     r.http_url,
                     r.http_headers,
@@ -1163,17 +1176,21 @@ impl ApiStore for SqliteStore {
                 RunnerConfig::Shell {
                     command,
                     working_dir,
+                    timeout_sec,
                 } => {
+                    let timeout = timeout_sec.as_ref().map(|t| *t as i64);
                     sqlx::query!("UPDATE jobs SET runner_type = 'shell' WHERE id = ?", job_id)
                         .execute(&self.pool)
                         .await
                         .map_err(db)?;
                     sqlx::query!(
-                        "INSERT INTO job_runner_shell (job_id, command, working_dir) VALUES (?, ?, ?) \
-                         ON CONFLICT(job_id) DO UPDATE SET command = excluded.command, working_dir = excluded.working_dir",
+                        "INSERT INTO job_runner_shell (job_id, command, working_dir, timeout_sec) VALUES (?, ?, ?, ?) \
+                         ON CONFLICT(job_id) DO UPDATE SET command = excluded.command, working_dir = excluded.working_dir, \
+                         timeout_sec = excluded.timeout_sec",
                         job_id,
                         command,
-                        working_dir
+                        working_dir,
+                        timeout
                     )
                     .execute(&self.pool)
                     .await

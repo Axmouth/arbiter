@@ -53,8 +53,11 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
   changes needed.
 - `[DONE]` Retries. Per-job retry policy (`max_attempts` + fixed/exponential/fibonacci
   backoff with mandatory jitter); `retryable` outcomes requeue with backoff (§3a).
-- `[DONE]` Timeouts for http/python/node/pgsql/mysql (`timeout_sec`). `[PLANNED]` shell
-  runner has no timeout yet (build it on the same `run_with_timeout` shape).
+- `[DONE]` Timeouts for every runner (`timeout_sec`), the shell runner included. A timed-out
+  subprocess is killed together with everything it started (its process group on Unix,
+  `taskkill /T` on Windows), since killing only `sh -c "a; b"` leaves `a` running with the
+  output pipes open. The timeout is reported as the run's error. The Unix kill path is
+  covered by CI only; it has not been run on a developer machine.
 - `[PLANNED]` Reaper placement. Run the reaper only on the leader/reaper node, not every
   worker (`worker/src/lib.rs:40`). (Retention pruning is already leader-gated; fold the
   reaper into the same pattern.)

@@ -135,6 +135,7 @@ fn every_minute_job() -> JobSpec {
         runner_cfg: RunnerConfig::Shell {
             command: "echo hi".into(),
             working_dir: None,
+            timeout_sec: None,
         },
         max_concurrency: 1,
         misfire_policy: MisfirePolicy::RunImmediately,

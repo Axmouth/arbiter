@@ -363,6 +363,12 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             group: "claim",
+            name: "shell_timeout_reaches_the_run",
+            needs: &[],
+            run: |s| Box::pin(claim_shell_timeout_reaches_the_run(s)),
+        },
+        Case {
+            group: "claim",
             name: "carries_http_snapshot",
             needs: &[],
             run: |s| Box::pin(claim_carries_http_snapshot(s)),
@@ -579,6 +585,7 @@ fn shell() -> RunnerConfig {
     RunnerConfig::Shell {
         command: "echo hi".to_string(),
         working_dir: None,
+        timeout_sec: None,
     }
 }
 
@@ -1217,6 +1224,61 @@ async fn state_cancel_takes_only_queued(store: StoreRef) {
         store.cancel_run(Uuid::new_v4()).await.is_err(),
         "cancelling a run that does not exist is an error"
     );
+}
+
+// The shell runner's timeout is stored with the job, survives an edit, and is in the
+// snapshot a worker executes from. A timeout that is lost anywhere on that path is a
+// command that runs without limit.
+async fn claim_shell_timeout_reaches_the_run(store: StoreRef) {
+    let with_timeout = |secs: u32| RunnerConfig::Shell {
+        command: "echo hi".to_string(),
+        working_dir: None,
+        timeout_sec: Some(secs),
+    };
+    let timeout_of = |cfg: &RunnerConfig| match cfg {
+        RunnerConfig::Shell { timeout_sec, .. } => *timeout_sec,
+        other => panic!("expected a shell runner, got {}", other.type_of_str()),
+    };
+
+    let job = store
+        .create_job(
+            DEFAULT_TENANT_ID,
+            "limited",
+            Some("* * * * *".to_string()),
+            with_timeout(7),
+            1,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    assert_eq!(timeout_of(&job.runner_cfg), Some(7), "returned by create");
+    let got = store.get_job(job.id, None).await.expect("get_job");
+    assert_eq!(timeout_of(&got.runner_cfg), Some(7), "read back");
+
+    let updated = store
+        .update_job(job.id, None, None, Some(with_timeout(9)), None, None, None)
+        .await
+        .expect("update_job");
+    assert_eq!(timeout_of(&updated.runner_cfg), Some(9), "after an edit");
+    let listed = store.list_jobs(None).await.expect("list_jobs");
+    let in_list = listed.iter().find(|j| j.id == job.id).expect("listed");
+    assert_eq!(timeout_of(&in_list.runner_cfg), Some(9), "in the job list");
+
+    store.enable_job(job.id).await.expect("enable_job");
+    store
+        .insert_job_run_if_missing(job.id, Utc::now() - Duration::seconds(10))
+        .await
+        .expect("insert run");
+    let worker = seed_worker(&store).await;
+    let claimed = store.claim_job_runs(worker, 10).await.expect("claim_job_runs");
+    assert_eq!(claimed.len(), 1);
+    match &claimed[0].snapshot.as_ref().expect("snapshot").meta {
+        ExecutableConfigSnapshotMeta::Shell { timeout_sec, .. } => {
+            assert_eq!(*timeout_sec, Some(9), "in the snapshot the worker runs from")
+        }
+        other => panic!("expected a Shell snapshot, got {}", other.type_of_str()),
+    }
 }
 
 async fn state_adhoc_claimable(store: StoreRef) {

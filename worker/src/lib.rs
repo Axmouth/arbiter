@@ -219,6 +219,7 @@ fn spawn_run_task(
             ExecutableConfigSnapshotMeta::Shell {
                 command,
                 working_dir,
+                timeout_sec,
                 env,
             } => match resolve_env(&env, &secrets, tenant).await {
                 Ok(env) => {
@@ -226,7 +227,7 @@ fn spawn_run_task(
                     if let Some(dir) = &working_dir {
                         cmd.current_dir(dir);
                     }
-                    run_subprocess(&store, worker_id, run.id, run.attempt, cmd, &env, None, max_log_bytes)
+                    run_subprocess(&store, worker_id, run.id, run.attempt, cmd, &env, timeout_sec, max_log_bytes)
                         .await
                         .map(process_outcome)
                 }
@@ -390,6 +391,8 @@ pub struct CommandRunOutput {
     exit_code: i32,
     stdout: Option<String>,
     stderr: Option<String>,
+    /// Set when the process was killed for running past its timeout: the limit, in seconds.
+    timed_out_after: Option<u32>,
 }
 
 /// Classify a process exit code: 0 = success, 75 (EX_TEMPFAIL) = retryable, else failed.
@@ -404,11 +407,23 @@ fn status_from_exit(code: i32) -> ResultStatus {
 /// Map a plain process result (shell, or a runtime that wrote no result file) onto a
 /// `RunOutcome`: streams stay text, no typed result/error, status from the exit code.
 fn process_outcome(c: CommandRunOutput) -> RunOutcome {
+    // A killed process has no exit code of its own to explain it, and the run's output is
+    // already stored by the time the kill happens, so the timeout is reported as the run's
+    // error. Without that a timed-out run shows as failed with no reason anywhere.
+    let (error, error_media_type) = match c.timed_out_after {
+        Some(secs) => (
+            Some(format!("run exceeded timeout of {secs}s")),
+            Some("text/plain".to_string()),
+        ),
+        None => (None, None),
+    };
     RunOutcome {
         status: Some(status_from_exit(c.exit_code)),
         exit_code: Some(c.exit_code),
         stdout: c.stdout,
         stderr: c.stderr,
+        error,
+        error_media_type,
         ..Default::default()
     }
 }
@@ -632,6 +647,12 @@ async fn run_subprocess(
         cmd.env(k, v);
     }
 
+    // The child leads a process group of its own, so that a timeout can kill it together
+    // with everything it started (see kill_process_tree). A side effect: an interrupt typed
+    // at the node's terminal no longer reaches the child directly.
+    #[cfg(unix)]
+    cmd.process_group(0);
+
     // kill_on_drop so a timed-out child is reaped when we drop the wait future.
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
@@ -690,7 +711,7 @@ async fn run_subprocess(
                     .code()
                     .unwrap_or(-1),
                 Err(_) => {
-                    let _ = child.kill().await;
+                    kill_process_tree(&mut child).await;
                     timed_out = true;
                     -1
                 }
@@ -706,8 +727,23 @@ async fn run_subprocess(
 
     // Drain readers to EOF (pipes close on child exit), then signal a final flush and wait for
     // it so no tail output is lost.
-    let _ = out_reader.await;
-    let _ = err_reader.await;
+    let out_abort = out_reader.abort_handle();
+    let err_abort = err_reader.abort_handle();
+    let drain = async {
+        let _ = out_reader.await;
+        let _ = err_reader.await;
+    };
+    if timed_out {
+        // The pipes close once every process holding them is gone. If something survived
+        // the kill it would keep them open, and waiting for EOF would hold the run past
+        // its timeout, so after a kill the wait is bounded and the readers are dropped.
+        if tokio::time::timeout(KILL_DRAIN_GRACE, drain).await.is_err() {
+            out_abort.abort();
+            err_abort.abort();
+        }
+    } else {
+        drain.await;
+    }
     finished.store(true, Ordering::Relaxed);
     flush_now.notify_one();
     let _ = flusher.await;
@@ -731,11 +767,47 @@ async fn run_subprocess(
         exit_code,
         stdout: opt(&stdout),
         stderr: opt(&stderr),
+        timed_out_after: if timed_out { timeout_sec } else { None },
     })
 }
 
 /// How often a running process's captured output is flushed to the store for live viewing.
 const OUTPUT_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long to keep reading a killed child's output before giving up on its pipes.
+const KILL_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Kills a timed-out child and everything it started.
+///
+/// Killing only the child is not enough for a shell command: `sh -c "a; b"` runs `a` as a
+/// child of the shell, and killing the shell leaves `a` running with the output pipes still
+/// open, so the run would neither stop nor finish. On Unix the child leads its own process
+/// group (set where it is spawned) and the whole group is killed. On Windows `taskkill /T`
+/// walks the process tree.
+async fn kill_process_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        #[cfg(unix)]
+        {
+            // SAFETY: killpg only sends a signal. The id is this child's own process group,
+            // created at spawn, and the child has not been reaped yet, so the id cannot
+            // have been reused for another group.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+        }
+    }
+    // Reaps the child, and kills it if the step above could not.
+    let _ = child.kill().await;
+}
 
 /// Per-stream flush cursors and the shared seq/byte counters for appending log chunks.
 #[derive(Default)]

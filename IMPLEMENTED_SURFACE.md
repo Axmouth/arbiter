@@ -49,7 +49,9 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 Six runner kinds, all end to end on both backends, executed from a config snapshot persisted
 at claim time:
 
-- **shell**: command + args + env.
+- **shell**: command + args + env, optional working directory and `timeout_sec`. On a
+  timeout the command is killed together with the processes it started, and the run's
+  error says so.
 - **http**: method/url/headers/body; retryable on 408/425/429/5xx + transport.
 - **pgsql** / **mysql**: execute a query via sqlx. The password is a `secret:<name>` reference
   resolved at execution; classifies success / failed / retryable (conn/timeout).

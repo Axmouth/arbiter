@@ -49,7 +49,7 @@
 
   // Every runner type keeps its own fields, so switching type and back loses nothing.
   // Optional values are held as text here and converted when the request is built.
-  let shell = $state({ command: '', workingDir: '' })
+  let shell = $state({ command: '', workingDir: '', timeoutSec: '' })
   let http = $state({ method: 'GET', url: '', headers: '', body: '', timeoutSec: '' })
   let pgSql = $state({ configId: '', query: '', timeoutSec: '' })
   let mySql = $state({ configId: '', query: '', timeoutSec: '' })
@@ -88,7 +88,7 @@
     runner = cfg.type
     switch (cfg.type) {
       case 'shell':
-        shell = { command: cfg.command, workingDir: text(cfg.workingDir) }
+        shell = { command: cfg.command, workingDir: text(cfg.workingDir), timeoutSec: numberText(cfg.timeoutSec) }
         break
       case 'http':
         http = {
@@ -146,7 +146,12 @@
   function runnerConfig(): RunnerConfig {
     switch (runner) {
       case 'shell':
-        return { type: 'shell', command: shell.command, workingDir: optional(shell.workingDir) }
+        return {
+          type: 'shell',
+          command: shell.command,
+          workingDir: optional(shell.workingDir),
+          timeoutSec: seconds(shell.timeoutSec),
+        }
       case 'http':
         return {
           type: 'http',
@@ -347,6 +352,7 @@
             <label for="job-workdir">Working directory (optional)</label>
             <input class="in m" id="job-workdir" type="text" spellcheck="false" bind:value={shell.workingDir} />
           </div>
+          {@render timeoutField(shell, 'job-shell-timeout')}
         {:else if runner === 'http'}
           <div class="row2">
             <div class="fld">
