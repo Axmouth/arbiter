@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO events (id, tenant_id, kind, job_id, run_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "bd092d5f84a4fb5f40a88f7f01548658f252a769c0ef477a05c67d305282746b"
+}

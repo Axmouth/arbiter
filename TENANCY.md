@@ -53,8 +53,8 @@ request before its handler runs:
 
 | action | who |
 |---|---|
-| read jobs, runs, run output, workers, secret names, connections | any signed-in user, inside their scope |
-| create / edit / delete / enable / disable / run a job, set its env; cancel a run; create / delete a secret; create / edit / delete a connection | Admin or Operator (`WriterRequired`), inside their scope |
+| read jobs, runs, run output, workers, secret names, connections, alerts and their deliveries | any signed-in user, inside their scope |
+| create / edit / delete / enable / disable / run a job, set its env; cancel a run; create / delete a secret; create / edit / delete a connection; create / edit / delete / test an alert | Admin or Operator (`WriterRequired`), inside their scope |
 | list / create / edit / delete users | Admin (`AdminRequired`); a tenant admin reaches only its own tenant's users |
 | list tenants | Admin; a tenant admin sees only its own |
 | create a tenant; node keys; replace the encryption key | system Admin |

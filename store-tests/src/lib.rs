@@ -11,6 +11,9 @@ use std::sync::Arc;
 // `Store` brings its supertrait methods (ApiStore/JobStore/RunStore/WorkerStore)
 // into scope for `dyn Store`, so only the trait and the data types are imported.
 use arbiter_core::{
+    DeliveryOutcome, DeliveryState, EventKind, NotificationRuleUpdate,
+};
+use arbiter_core::{
     ArbiterError, DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
     MisfirePolicy, ResultStatus, RetryConfig, RunFilter, RunOutcome, RunnerConfig, Store,
     UserRole, WorkerRecord,
@@ -378,6 +381,60 @@ pub fn cases() -> Vec<Case> {
             name: "update_user",
             needs: &[],
             run: |s| Box::pin(crud_update_user(s)),
+        },
+        Case {
+            group: "notify",
+            name: "failed_run_queues_one_delivery_per_matching_rule",
+            needs: &[],
+            run: |s| Box::pin(notify_failed_run_queues(s)),
+        },
+        Case {
+            group: "notify",
+            name: "only_a_final_failure_is_an_event",
+            needs: &[],
+            run: |s| Box::pin(notify_only_final_failure(s)),
+        },
+        Case {
+            group: "notify",
+            name: "claim_counts_the_try_and_hides_it_for_the_lease",
+            needs: &[],
+            run: |s| Box::pin(notify_claim_and_lease(s)),
+        },
+        Case {
+            group: "notify",
+            name: "outcomes_retry_deliver_and_give_up",
+            needs: &[],
+            run: |s| Box::pin(notify_outcomes(s)),
+        },
+        Case {
+            group: "notify",
+            name: "rules_are_scoped_and_editable",
+            needs: &[],
+            run: |s| Box::pin(notify_rules_crud(s)),
+        },
+        Case {
+            group: "notify",
+            name: "deleting_a_rule_closes_what_was_waiting",
+            needs: &[],
+            run: |s| Box::pin(notify_delete_closes_pending(s)),
+        },
+        Case {
+            group: "notify",
+            name: "test_goes_to_one_rule_even_when_disabled",
+            needs: &[],
+            run: |s| Box::pin(notify_test_delivery(s)),
+        },
+        Case {
+            group: "notify",
+            name: "racing_claims_take_each_delivery_once",
+            needs: &[Capability::MultiWorker],
+            run: |s| Box::pin(notify_racing_claims(s)),
+        },
+        Case {
+            group: "notify",
+            name: "events_are_pruned_with_their_deliveries",
+            needs: &[Capability::Retention],
+            run: |s| Box::pin(notify_pruned(s)),
         },
         Case {
             group: "retention",
@@ -3325,4 +3382,427 @@ async fn leadership_stable_across_calls(pair: (StoreRef, StoreRef)) {
             "a node that won leadership should stay leader across repeated calls"
         );
     }
+}
+
+// --- notifications ---
+
+/// A named, enabled job in `tenant` with one due run, claimed by a fresh worker. Returns
+/// the job and the run.
+async fn running_run_in(store: &StoreRef, tenant: Uuid, name: &str) -> (Uuid, Uuid) {
+    let job = store
+        .create_job(
+            tenant,
+            name,
+            None,
+            shell(),
+            SEED_JOB_CONCURRENCY,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    store.enable_job(job.id).await.expect("enable_job");
+    (job.id, another_running_run(store, job.id, 30).await)
+}
+
+/// One more due run of `job`, claimed by a fresh worker.
+async fn another_running_run(store: &StoreRef, job: Uuid, secs_ago: i64) -> Uuid {
+    let ts = DateTime::from_timestamp(Utc::now().timestamp() - secs_ago, 0).expect("in range");
+    store.insert_job_run_if_missing(job, ts).await.expect("insert run");
+    let worker = seed_worker(store).await;
+    let claimed = store.claim_job_runs(worker, 50).await.expect("claim");
+    claimed
+        .iter()
+        .find(|r| r.job_id == job && r.scheduled_for == ts)
+        .expect("the new run was claimed")
+        .id
+}
+
+async fn fail(store: &StoreRef, run: Uuid, error: &str) {
+    store
+        .finalize_run(
+            run,
+            JobRunState::Failed,
+            RunOutcome {
+                status: Some(ResultStatus::Failed),
+                exit_code: Some(3),
+                error: Some(error.to_string()),
+                error_media_type: Some("text/plain".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("finalize_run");
+}
+
+async fn rule(store: &StoreRef, tenant: Uuid, name: &str, job: Option<Uuid>) -> Uuid {
+    store
+        .create_notification_rule(tenant, name, job, &format!("https://hooks.example/{name}"), None)
+        .await
+        .expect("create_notification_rule")
+        .id
+}
+
+async fn deliveries(store: &StoreRef, rule: Uuid) -> Vec<arbiter_core::NotificationDelivery> {
+    store.list_notification_deliveries(rule, 50).await.expect("list_notification_deliveries")
+}
+
+// A failed run is told to every enabled rule of its tenant that covers its job, and to no
+// other: not a rule for another job, a disabled rule, or another tenant's rule.
+async fn notify_failed_run_queues(store: StoreRef) {
+    let other_tenant = store.create_tenant("notify-other").await.expect("create_tenant").id;
+    let (job, run) = running_run_in(&store, DEFAULT_TENANT_ID, "nightly-export").await;
+    let (other_job, _) = running_run_in(&store, DEFAULT_TENANT_ID, "unrelated").await;
+
+    let all_jobs = rule(&store, DEFAULT_TENANT_ID, "all", None).await;
+    let this_job = rule(&store, DEFAULT_TENANT_ID, "this-job", Some(job)).await;
+    let that_job = rule(&store, DEFAULT_TENANT_ID, "that-job", Some(other_job)).await;
+    let disabled = rule(&store, DEFAULT_TENANT_ID, "off", None).await;
+    store
+        .update_notification_rule(
+            disabled,
+            NotificationRuleUpdate { enabled: Some(false), ..Default::default() },
+        )
+        .await
+        .expect("disable");
+    let theirs = rule(&store, other_tenant, "theirs", None).await;
+
+    fail(&store, run, "disk full").await;
+
+    for (id, expect) in [(all_jobs, 1), (this_job, 1), (that_job, 0), (disabled, 0), (theirs, 0)] {
+        assert_eq!(deliveries(&store, id).await.len(), expect, "rule {id}");
+    }
+    let d = &deliveries(&store, all_jobs).await[0];
+    assert_eq!(d.state, DeliveryState::Pending);
+    assert_eq!(d.attempts, 0);
+    assert_eq!(d.event.kind, EventKind::RunFailed);
+    assert_eq!(d.event.tenant_id, DEFAULT_TENANT_ID);
+    let ev_job = d.event.job.as_ref().expect("the event names the job");
+    assert_eq!((ev_job.id, ev_job.name.as_str()), (job, "nightly-export"));
+    let ev_run = d.event.run.as_ref().expect("the event names the run");
+    assert_eq!(ev_run.id, run);
+    assert_eq!(ev_run.exit_code, Some(3));
+    assert_eq!(ev_run.error.as_deref(), Some("disk full"));
+    assert_eq!(ev_run.attempt, 1);
+    assert!(ev_run.finished_at.is_some(), "read after the run was closed");
+    // Both rules got the same event.
+    assert_eq!(deliveries(&store, this_job).await[0].event.id, d.event.id);
+}
+
+// Success, a retry and a cancellation tell nobody. Only the failure that ends a run does.
+async fn notify_only_final_failure(store: StoreRef) {
+    let (job, first) = running_run_in(&store, DEFAULT_TENANT_ID, "flaky").await;
+    let all = rule(&store, DEFAULT_TENANT_ID, "all", None).await;
+
+    finish(&store, first).await;
+    assert!(deliveries(&store, all).await.is_empty(), "a run that succeeded");
+
+    let second = another_running_run(&store, job, 20).await;
+    store
+        .reschedule_for_retry(
+            second,
+            2,
+            Utc::now() - Duration::seconds(1),
+            RunOutcome {
+                status: Some(ResultStatus::Retryable),
+                error: Some("try again".into()),
+                error_media_type: Some("text/plain".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("reschedule_for_retry");
+    assert!(deliveries(&store, all).await.is_empty(), "a run that will be tried again");
+
+    // The retry is claimed and fails for good.
+    let worker = seed_worker(&store).await;
+    let claimed = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(claimed[0].id, second);
+    fail(&store, second, "still broken").await;
+    let got = deliveries(&store, all).await;
+    assert_eq!(got.len(), 1, "one event for the run, at its end");
+    assert_eq!(got[0].event.run.as_ref().expect("run").attempt, 2);
+
+    assert!(store.next_notification_delivery_at().await.expect("next").is_some());
+}
+
+// A claim hands a delivery to one caller, counts the try, and keeps it from other callers
+// until the lease is over.
+async fn notify_claim_and_lease(store: StoreRef) {
+    assert!(store.next_notification_delivery_at().await.expect("next").is_none());
+    let (_, run) = running_run_in(&store, DEFAULT_TENANT_ID, "claimed").await;
+    let id = store
+        .create_notification_rule(
+            DEFAULT_TENANT_ID,
+            "signed",
+            None,
+            "https://hooks.example/signed",
+            Some("secret:hook-key"),
+        )
+        .await
+        .expect("create rule")
+        .id;
+    fail(&store, run, "boom").await;
+
+    let due = store.next_notification_delivery_at().await.expect("next").expect("one is due");
+    assert!(due <= Utc::now(), "due at once");
+
+    let claimed = store.claim_notification_deliveries(10, 60).await.expect("claim");
+    assert_eq!(claimed.len(), 1);
+    let c = &claimed[0];
+    assert_eq!(c.attempt, 1);
+    assert_eq!(c.tenant_id, DEFAULT_TENANT_ID);
+    assert_eq!(c.url, "https://hooks.example/signed");
+    assert_eq!(c.signing_secret.as_deref(), Some("secret:hook-key"));
+    assert_eq!(c.event.run.as_ref().expect("run").id, run);
+
+    assert!(
+        store.claim_notification_deliveries(10, 60).await.expect("claim").is_empty(),
+        "not handed out twice while the lease runs"
+    );
+    let next = store.next_notification_delivery_at().await.expect("next").expect("still pending");
+    assert!(next > Utc::now() + Duration::seconds(30), "due again only after the lease");
+    let shown = &deliveries(&store, id).await[0];
+    assert_eq!((shown.state, shown.attempts), (DeliveryState::Pending, 1));
+
+    // A lease of nothing: due again at once, as after a sender that died.
+    let (_, run2) = running_run_in(&store, DEFAULT_TENANT_ID, "claimed-2").await;
+    fail(&store, run2, "boom").await;
+    let first = store.claim_notification_deliveries(10, 0).await.expect("claim");
+    assert_eq!(first.len(), 1);
+    let again = store.claim_notification_deliveries(10, 60).await.expect("claim");
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].id, first[0].id);
+    assert_eq!(again[0].attempt, 2, "the lost try was counted");
+}
+
+async fn notify_outcomes(store: StoreRef) {
+    let (job, run) = running_run_in(&store, DEFAULT_TENANT_ID, "outcomes").await;
+    let id = rule(&store, DEFAULT_TENANT_ID, "all", None).await;
+    fail(&store, run, "boom").await;
+
+    // Not delivered, to be tried again: pending, with what went wrong, due when asked.
+    let c = store.claim_notification_deliveries(10, 600).await.expect("claim");
+    store
+        .finish_notification_delivery(
+            c[0].id,
+            DeliveryOutcome::Retry {
+                at: Utc::now() - Duration::seconds(1),
+                status: Some(503),
+                error: "HTTP 503".into(),
+            },
+        )
+        .await
+        .expect("finish");
+    let d = &deliveries(&store, id).await[0];
+    assert_eq!(d.state, DeliveryState::Pending);
+    assert_eq!((d.response_status, d.last_error.as_deref()), (Some(503), Some("HTTP 503")));
+    assert!(d.finished_at.is_none());
+
+    // Delivered on the second try.
+    let c = store.claim_notification_deliveries(10, 600).await.expect("claim");
+    assert_eq!(c[0].attempt, 2);
+    store
+        .finish_notification_delivery(c[0].id, DeliveryOutcome::Delivered { status: 204 })
+        .await
+        .expect("finish");
+    let d = &deliveries(&store, id).await[0];
+    assert_eq!((d.state, d.attempts), (DeliveryState::Delivered, 2));
+    assert_eq!((d.response_status, d.last_error.as_deref()), (Some(204), None));
+    assert!(d.finished_at.is_some());
+    assert!(store.claim_notification_deliveries(10, 600).await.expect("claim").is_empty());
+    assert!(store.next_notification_delivery_at().await.expect("next").is_none());
+
+    // Given up on: closed, with the reason, and out of the queue.
+    let run2 = another_running_run(&store, job, 10).await;
+    fail(&store, run2, "boom").await;
+    let c = store.claim_notification_deliveries(10, 600).await.expect("claim");
+    store
+        .finish_notification_delivery(
+            c[0].id,
+            DeliveryOutcome::Failed { status: None, error: "connection refused".into() },
+        )
+        .await
+        .expect("finish");
+    let all = deliveries(&store, id).await;
+    assert_eq!(all.len(), 2);
+    let gave_up = all.iter().find(|d| d.id == c[0].id).expect("listed");
+    assert_eq!(gave_up.state, DeliveryState::Failed);
+    assert_eq!(gave_up.last_error.as_deref(), Some("connection refused"));
+    assert!(gave_up.finished_at.is_some());
+    assert!(store.next_notification_delivery_at().await.expect("next").is_none());
+    // Newest first.
+    assert_eq!(all[0].id, c[0].id);
+}
+
+async fn notify_rules_crud(store: StoreRef) {
+    let t = store.create_tenant("rules-co").await.expect("create_tenant").id;
+    let (job, _) = running_run_in(&store, t, "theirs").await;
+    let created = store
+        .create_notification_rule(t, "ops", Some(job), "https://hooks.example/ops", None)
+        .await
+        .expect("create");
+    assert!(created.enabled, "a new rule is on");
+    rule(&store, DEFAULT_TENANT_ID, "default-tenant-rule", None).await;
+
+    // Scope: a tenant sees its own, a system caller sees all.
+    let own = store.list_notification_rules(Some(t)).await.expect("list");
+    assert_eq!(own.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["ops"]);
+    assert_eq!(store.list_notification_rules(None).await.expect("list").len(), 2);
+    assert!(store.get_notification_rule(created.id, Some(t)).await.expect("get").is_some());
+    assert!(
+        store.get_notification_rule(created.id, Some(DEFAULT_TENANT_ID)).await.expect("get").is_none(),
+        "another tenant's rule is not found"
+    );
+
+    // An edit changes what it names and leaves the rest.
+    let edited = store
+        .update_notification_rule(
+            created.id,
+            NotificationRuleUpdate {
+                name: Some("ops-team".into()),
+                signing_secret: Some(Some("secret:k".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update");
+    assert_eq!(edited.name, "ops-team");
+    assert_eq!(edited.signing_secret.as_deref(), Some("secret:k"));
+    assert_eq!(edited.job_id, Some(job), "untouched");
+    assert_eq!(edited.url, "https://hooks.example/ops");
+    assert!(edited.enabled);
+
+    // The two fields that can be empty can be cleared.
+    let cleared = store
+        .update_notification_rule(
+            created.id,
+            NotificationRuleUpdate {
+                job_id: Some(None),
+                signing_secret: Some(None),
+                url: Some("https://hooks.example/new".into()),
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update");
+    assert_eq!((cleared.job_id, cleared.signing_secret.as_deref()), (None, None));
+    assert_eq!(cleared.url, "https://hooks.example/new");
+    assert!(!cleared.enabled);
+    assert_eq!(cleared.name, "ops-team");
+    let read = store.get_notification_rule(created.id, None).await.expect("get").expect("exists");
+    assert_eq!((read.job_id, read.enabled), (None, false), "the edit was stored");
+
+    store.delete_notification_rule(created.id).await.expect("delete");
+    assert!(store.get_notification_rule(created.id, None).await.expect("get").is_none());
+    assert!(store.list_notification_rules(Some(t)).await.expect("list").is_empty());
+    assert!(
+        matches!(store.delete_notification_rule(created.id).await, Err(ArbiterError::NotFound(_))),
+        "deleting twice"
+    );
+    assert!(matches!(
+        store.update_notification_rule(created.id, NotificationRuleUpdate::default()).await,
+        Err(ArbiterError::NotFound(_))
+    ));
+}
+
+async fn notify_delete_closes_pending(store: StoreRef) {
+    let (job, run) = running_run_in(&store, DEFAULT_TENANT_ID, "closing").await;
+    let gone = rule(&store, DEFAULT_TENANT_ID, "going-away", None).await;
+    let kept = rule(&store, DEFAULT_TENANT_ID, "staying", None).await;
+    fail(&store, run, "boom").await;
+
+    store.delete_notification_rule(gone).await.expect("delete");
+    let closed = &deliveries(&store, gone).await[0];
+    assert_eq!(closed.state, DeliveryState::Failed, "nothing is left waiting for a deleted rule");
+    assert!(closed.last_error.as_deref().unwrap_or("").contains("deleted"));
+
+    let claimed = store.claim_notification_deliveries(10, 60).await.expect("claim");
+    assert_eq!(claimed.len(), 1, "only the remaining rule's delivery is sent");
+    assert_eq!(claimed[0].url, "https://hooks.example/staying");
+
+    // A later failure reaches the remaining rule alone.
+    let run2 = another_running_run(&store, job, 10).await;
+    fail(&store, run2, "boom").await;
+    assert_eq!(deliveries(&store, gone).await.len(), 1);
+    assert_eq!(deliveries(&store, kept).await.len(), 2);
+}
+
+async fn notify_test_delivery(store: StoreRef) {
+    let target = rule(&store, DEFAULT_TENANT_ID, "target", None).await;
+    let bystander = rule(&store, DEFAULT_TENANT_ID, "bystander", None).await;
+    store
+        .update_notification_rule(
+            target,
+            NotificationRuleUpdate { enabled: Some(false), ..Default::default() },
+        )
+        .await
+        .expect("disable");
+
+    let queued = store.queue_test_delivery(target).await.expect("queue_test_delivery");
+    assert_eq!(queued.event.kind, EventKind::Test);
+    assert_eq!(queued.state, DeliveryState::Pending);
+    assert!(queued.event.job.is_none() && queued.event.run.is_none());
+
+    let listed = deliveries(&store, target).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, queued.id);
+    assert!(deliveries(&store, bystander).await.is_empty(), "a test goes to the rule it was asked for");
+
+    let claimed = store.claim_notification_deliveries(10, 60).await.expect("claim");
+    assert_eq!(claimed.len(), 1, "a disabled rule can still be tested");
+    assert_eq!(claimed[0].event.kind, EventKind::Test);
+
+    assert!(matches!(
+        store.queue_test_delivery(Uuid::new_v4()).await,
+        Err(ArbiterError::NotFound(_))
+    ));
+}
+
+// Several senders claim at the same moment: every delivery goes to exactly one of them.
+async fn notify_racing_claims(store: StoreRef) {
+    let id = rule(&store, DEFAULT_TENANT_ID, "busy", None).await;
+    let n = 40;
+    for _ in 0..n {
+        store.queue_test_delivery(id).await.expect("queue_test_delivery");
+    }
+    let mut handles = Vec::new();
+    for i in 0..6u64 {
+        let s = store.clone();
+        handles.push(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(i)).await;
+            let mut mine = Vec::new();
+            for _ in 0..4 {
+                mine.extend(s.claim_notification_deliveries(7, 600).await.expect("claim"));
+                tokio::task::yield_now().await;
+            }
+            mine
+        }));
+    }
+    let mut claimed = Vec::new();
+    for h in handles {
+        claimed.extend(h.await.expect("join"));
+    }
+    claimed.extend(store.claim_notification_deliveries(100, 600).await.expect("claim"));
+    let ids: HashSet<Uuid> = claimed.iter().map(|c| c.id).collect();
+    assert_eq!(ids.len(), claimed.len(), "a delivery was handed to two senders");
+    assert_eq!(claimed.len(), n, "every delivery was handed out");
+    assert!(claimed.iter().all(|c| c.attempt == 1));
+}
+
+async fn notify_pruned(store: StoreRef) {
+    let (_, run) = running_run_in(&store, DEFAULT_TENANT_ID, "old").await;
+    let id = rule(&store, DEFAULT_TENANT_ID, "all", None).await;
+    fail(&store, run, "boom").await;
+    assert_eq!(deliveries(&store, id).await.len(), 1);
+
+    // Nothing is older than an hour ago.
+    store.prune_runs(Utc::now() - Duration::seconds(3600)).await.expect("prune_runs");
+    assert_eq!(deliveries(&store, id).await.len(), 1);
+
+    store.prune_runs(Utc::now() + Duration::seconds(60)).await.expect("prune_runs");
+    assert!(deliveries(&store, id).await.is_empty(), "the event and its delivery went with the run");
+    assert!(store.next_notification_delivery_at().await.expect("next").is_none());
+    assert!(store.get_notification_rule(id, None).await.expect("get").is_some(), "the rule stays");
 }

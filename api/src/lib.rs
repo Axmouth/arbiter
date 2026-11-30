@@ -2,6 +2,7 @@ mod auth;
 mod configs;
 mod extractors;
 mod nodes;
+mod notifications;
 mod queries;
 mod requests;
 mod responses;
@@ -23,6 +24,7 @@ use axum::routing::get_service;
 use arbiter_config::ApiConfig;
 use arbiter_core::{SecretAdmin, Store};
 use configs::*;
+use notifications::*;
 use nodes::*;
 use routes::*;
 use secrets::*;
@@ -99,6 +101,12 @@ pub fn api_router_v1(keys: JwtKeys) -> OpenApiRouter<AppState> {
         .routes(routes!(get_db_config))
         .routes(routes!(update_db_config))
         .routes(routes!(delete_db_config))
+        .routes(routes!(create_notification_rule))
+        .routes(routes!(list_notification_rules))
+        .routes(routes!(update_notification_rule))
+        .routes(routes!(delete_notification_rule))
+        .routes(routes!(test_notification_rule))
+        .routes(routes!(list_notification_deliveries))
         .routes(routes!(list_node_keys))
         .routes(routes!(approve_node))
         .routes(routes!(revoke_node))

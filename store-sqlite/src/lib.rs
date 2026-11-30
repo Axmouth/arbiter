@@ -22,6 +22,10 @@ use arbiter_core::{
     StoredKekShare, StoredKekVersion, StoredNodeKey, StoredSecret, Tenant, TenantStore, User,
     UserRole, WorkerRecord, WorkerStore,
 };
+use arbiter_core::{
+    ClaimedDelivery, DeliveryOutcome, DeliveryState, EventJob, EventPayload, EventRun,
+    NotificationDelivery, NotificationRule, NotificationRuleUpdate, NotificationStore,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
@@ -184,6 +188,7 @@ pub struct SqliteStore {
     jobs_notify: std::sync::Arc<tokio::sync::Notify>,
     runs_notify: std::sync::Arc<tokio::sync::Notify>,
     workers_notify: std::sync::Arc<tokio::sync::Notify>,
+    deliveries_notify: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl SqliteStore {
@@ -207,6 +212,7 @@ impl SqliteStore {
             jobs_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             runs_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             workers_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            deliveries_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -410,6 +416,21 @@ impl RunStore for SqliteStore {
         .execute(&self.pool)
         .await
         .map_err(db)?;
+        // Events are kept as long as runs are, and their deliveries go with them, sent or
+        // not. Deliveries first, by hand, so this does not depend on foreign keys being
+        // enforced on the connection.
+        sqlx::query!(
+            "DELETE FROM notification_deliveries WHERE event_id IN \
+             (SELECT id FROM events WHERE created_at < ?)",
+            older_than
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query!("DELETE FROM events WHERE created_at < ?", older_than)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         let res = sqlx::query!(
             "DELETE FROM job_runs WHERE scheduled_for < ? AND state IN ('succeeded', 'failed', 'cancelled')",
             older_than
@@ -540,6 +561,8 @@ impl RunStore for SqliteStore {
         let state = new_state.to_string();
         let status = status.map(|s| s.to_string());
         let exit_code = exit_code.map(|c| c as i64);
+        // The run's end and the event about it are one transaction, as in store-pg.
+        let mut tx = self.pool.begin().await.map_err(db)?;
         sqlx::query!(
             "UPDATE job_runs SET state = ?, result_status = ?, exit_code = ?, \
              result = ?, result_media_type = ?, error = ?, error_media_type = ?, \
@@ -554,11 +577,20 @@ impl RunStore for SqliteStore {
             finished_at,
             run_id
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        let queued = if matches!(new_state, JobRunState::Failed) {
+            record_run_failed(&mut tx, run_id).await?
+        } else {
+            0
+        };
+        tx.commit().await.map_err(db)?;
         // Wake live run/runs streams so a completion (and stream close) is prompt.
         self.runs_notify.notify_waiters();
+        if queued > 0 {
+            self.deliveries_notify.notify_waiters();
+        }
         Ok(())
     }
 
@@ -2151,6 +2183,449 @@ fn mk_log_chunk(
         content,
         created_at,
     })
+}
+
+/// Writes an event and one pending delivery for each rule that should hear of it, inside
+/// the caller's transaction. `only_rule` sends it to that rule alone (a test); otherwise
+/// it goes to the tenant's enabled rules that cover `job_id`. Returns the new deliveries.
+async fn record_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    event: &EventPayload,
+    job_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    only_rule: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
+    let payload = serde_json::to_string(event)
+        .map_err(|e| ArbiterError::ExecutionError(format!("event payload: {e}")))?;
+    let kind = event.kind.to_string();
+    sqlx::query!(
+        "INSERT INTO events (id, tenant_id, kind, job_id, run_id, payload, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        event.id,
+        event.tenant_id,
+        kind,
+        job_id,
+        run_id,
+        payload,
+        event.created_at,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+
+    let rules: Vec<Uuid> = match only_rule {
+        Some(rule) => vec![rule],
+        None => sqlx::query_scalar!(
+            r#"SELECT id AS "id!: Uuid" FROM notification_rules
+               WHERE tenant_id = ? AND enabled = 1 AND deleted_at IS NULL
+                 AND (job_id IS NULL OR job_id = ?)"#,
+            event.tenant_id,
+            job_id,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?,
+    };
+    let mut deliveries = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let id = Uuid::new_v4();
+        sqlx::query!(
+            "INSERT INTO notification_deliveries (id, rule_id, event_id, next_attempt_at, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
+            id,
+            rule,
+            event.id,
+            event.created_at,
+            event.created_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        deliveries.push(id);
+    }
+    Ok(deliveries)
+}
+
+/// The event for a run that has just been finalized as failed, read back from the run row
+/// inside the same transaction. Returns how many deliveries were queued.
+async fn record_run_failed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    run_id: Uuid,
+) -> Result<usize> {
+    let Some(r) = sqlx::query!(
+        r#"SELECT jr.scheduled_for AS "scheduled_for!: DateTime<Utc>",
+                  jr.started_at AS "started_at?: DateTime<Utc>",
+                  jr.finished_at AS "finished_at?: DateTime<Utc>",
+                  jr.attempt AS "attempt!: i64", jr.exit_code, jr.error,
+                  j.id AS "job_id!: Uuid", j.name AS "job_name!",
+                  j.tenant_id AS "tenant_id!: Uuid"
+           FROM job_runs jr JOIN jobs j ON j.id = jr.job_id
+           WHERE jr.id = ?"#,
+        run_id
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    else {
+        return Ok(0);
+    };
+    let event = EventPayload::run_failed(
+        Uuid::new_v4(),
+        Utc::now(),
+        r.tenant_id,
+        EventJob { id: r.job_id, name: r.job_name },
+        EventRun {
+            id: run_id,
+            scheduled_for: r.scheduled_for,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            attempt: r.attempt as u32,
+            exit_code: r.exit_code.map(|c| c as i32),
+            error: r.error,
+        },
+    );
+    Ok(record_event(tx, &event, Some(r.job_id), Some(run_id), None).await?.len())
+}
+
+fn event_from_json(text: &str) -> Result<EventPayload> {
+    serde_json::from_str(text)
+        .map_err(|e| ArbiterError::DatabaseError(format!("stored event payload: {e}")))
+}
+
+fn rule_not_found(id: Uuid) -> ArbiterError {
+    ArbiterError::NotFound(format!("notification rule {id} not found"))
+}
+
+#[async_trait]
+impl NotificationStore for SqliteStore {
+    async fn create_notification_rule(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+        job_id: Option<Uuid>,
+        url: &str,
+        signing_secret: Option<&str>,
+    ) -> Result<NotificationRule> {
+        let id = Uuid::new_v4();
+        let created_at = Utc::now();
+        sqlx::query!(
+            "INSERT INTO notification_rules (id, tenant_id, name, job_id, url, signing_secret, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            id,
+            tenant_id,
+            name,
+            job_id,
+            url,
+            signing_secret,
+            created_at,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(NotificationRule {
+            id,
+            tenant_id,
+            name: name.to_string(),
+            enabled: true,
+            job_id,
+            url: url.to_string(),
+            signing_secret: signing_secret.map(str::to_string),
+            created_at,
+        })
+    }
+
+    async fn get_notification_rule(
+        &self,
+        id: Uuid,
+        scope: Option<Uuid>,
+    ) -> Result<Option<NotificationRule>> {
+        sqlx::query_as!(
+            NotificationRule,
+            r#"SELECT id AS "id!: Uuid", tenant_id AS "tenant_id!: Uuid", name AS "name!",
+                      enabled AS "enabled!: bool", job_id AS "job_id?: Uuid", url AS "url!",
+                      signing_secret, created_at AS "created_at!: DateTime<Utc>"
+               FROM notification_rules
+               WHERE id = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR tenant_id = ?2)"#,
+            id,
+            scope
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn list_notification_rules(&self, scope: Option<Uuid>) -> Result<Vec<NotificationRule>> {
+        sqlx::query_as!(
+            NotificationRule,
+            r#"SELECT id AS "id!: Uuid", tenant_id AS "tenant_id!: Uuid", name AS "name!",
+                      enabled AS "enabled!: bool", job_id AS "job_id?: Uuid", url AS "url!",
+                      signing_secret, created_at AS "created_at!: DateTime<Utc>"
+               FROM notification_rules
+               WHERE deleted_at IS NULL AND (?1 IS NULL OR tenant_id = ?1)
+               ORDER BY name, created_at"#,
+            scope
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn update_notification_rule(
+        &self,
+        id: Uuid,
+        changes: NotificationRuleUpdate,
+    ) -> Result<NotificationRule> {
+        let set_job = changes.job_id.is_some();
+        let job_id = changes.job_id.flatten();
+        let set_secret = changes.signing_secret.is_some();
+        let signing_secret = changes.signing_secret.flatten();
+        sqlx::query_as!(
+            NotificationRule,
+            r#"UPDATE notification_rules
+               SET name = COALESCE(?2, name),
+                   enabled = COALESCE(?3, enabled),
+                   url = COALESCE(?4, url),
+                   job_id = CASE WHEN ?5 THEN ?6 ELSE job_id END,
+                   signing_secret = CASE WHEN ?7 THEN ?8 ELSE signing_secret END
+               WHERE id = ?1 AND deleted_at IS NULL
+               RETURNING id AS "id!: Uuid", tenant_id AS "tenant_id!: Uuid", name AS "name!",
+                         enabled AS "enabled!: bool", job_id AS "job_id?: Uuid", url AS "url!",
+                         signing_secret, created_at AS "created_at!: DateTime<Utc>""#,
+            id,
+            changes.name,
+            changes.enabled,
+            changes.url,
+            set_job,
+            job_id,
+            set_secret,
+            signing_secret,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| rule_not_found(id))
+    }
+
+    async fn delete_notification_rule(&self, id: Uuid) -> Result<()> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let res = sqlx::query!(
+            "UPDATE notification_rules SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+            now,
+            id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        if res.rows_affected() == 0 {
+            return Err(rule_not_found(id));
+        }
+        // What was still waiting to be sent is closed rather than left in the queue.
+        sqlx::query!(
+            "UPDATE notification_deliveries \
+             SET state = 'failed', last_error = 'the rule was deleted', finished_at = ? \
+             WHERE rule_id = ? AND state = 'pending'",
+            now,
+            id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn queue_test_delivery(&self, rule_id: Uuid) -> Result<NotificationDelivery> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let tenant_id = sqlx::query_scalar!(
+            r#"SELECT tenant_id AS "tenant_id!: Uuid" FROM notification_rules
+               WHERE id = ? AND deleted_at IS NULL"#,
+            rule_id
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| rule_not_found(rule_id))?;
+        let event = EventPayload::test(Uuid::new_v4(), Utc::now(), tenant_id);
+        let ids = record_event(&mut tx, &event, None, None, Some(rule_id)).await?;
+        tx.commit().await.map_err(db)?;
+        self.deliveries_notify.notify_waiters();
+        Ok(NotificationDelivery {
+            id: ids[0],
+            rule_id,
+            created_at: event.created_at,
+            event,
+            state: DeliveryState::Pending,
+            attempts: 0,
+            response_status: None,
+            last_error: None,
+            finished_at: None,
+        })
+    }
+
+    async fn list_notification_deliveries(
+        &self,
+        rule_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<NotificationDelivery>> {
+        let limit = limit as i64;
+        let rows = sqlx::query!(
+            r#"SELECT d.id AS "id!: Uuid", d.state AS "state!", d.attempts AS "attempts!: i64",
+                      d.response_status, d.last_error,
+                      d.created_at AS "created_at!: DateTime<Utc>",
+                      d.finished_at AS "finished_at?: DateTime<Utc>",
+                      e.payload AS "payload!"
+               FROM notification_deliveries d JOIN events e ON e.id = d.event_id
+               WHERE d.rule_id = ?
+               ORDER BY d.created_at DESC, d.id
+               LIMIT ?"#,
+            rule_id,
+            limit
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(NotificationDelivery {
+                    id: r.id,
+                    rule_id,
+                    event: event_from_json(&r.payload)?,
+                    state: r.state.parse()?,
+                    attempts: r.attempts as u32,
+                    response_status: r.response_status.map(|s| s as u16),
+                    last_error: r.last_error,
+                    created_at: r.created_at,
+                    finished_at: r.finished_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn claim_notification_deliveries(
+        &self,
+        limit: u32,
+        lease_secs: u32,
+    ) -> Result<Vec<ClaimedDelivery>> {
+        // Counting the try and moving next_attempt_at past the lease is the claim, as in
+        // store-pg. One statement, which SQLite runs under its single write lock.
+        let now = Utc::now();
+        let lease_until = now + Duration::seconds(lease_secs as i64);
+        let limit = limit as i64;
+        let claimed = sqlx::query!(
+            r#"UPDATE notification_deliveries
+               SET attempts = attempts + 1, next_attempt_at = ?
+               WHERE id IN (
+                   SELECT d.id FROM notification_deliveries d
+                   JOIN notification_rules r ON r.id = d.rule_id
+                   WHERE d.state = 'pending' AND d.next_attempt_at <= ?
+                     AND r.deleted_at IS NULL
+                   ORDER BY d.next_attempt_at LIMIT ?
+               )
+               RETURNING id AS "id!: Uuid", attempts AS "attempts!: i64""#,
+            lease_until,
+            now,
+            limit
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+
+        let mut out = Vec::with_capacity(claimed.len());
+        for c in claimed {
+            let r = sqlx::query!(
+                r#"SELECT r.tenant_id AS "tenant_id!: Uuid", r.url AS "url!", r.signing_secret,
+                          e.payload AS "payload!"
+                   FROM notification_deliveries d
+                   JOIN notification_rules r ON r.id = d.rule_id
+                   JOIN events e ON e.id = d.event_id
+                   WHERE d.id = ?"#,
+                c.id
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+            out.push(ClaimedDelivery {
+                id: c.id,
+                attempt: c.attempts as u32,
+                tenant_id: r.tenant_id,
+                url: r.url,
+                signing_secret: r.signing_secret,
+                event: event_from_json(&r.payload)?,
+            });
+        }
+        // RETURNING gives no order; hand them out oldest event first.
+        out.sort_by_key(|d| d.event.created_at);
+        Ok(out)
+    }
+
+    async fn finish_notification_delivery(&self, id: Uuid, outcome: DeliveryOutcome) -> Result<()> {
+        // Only a pending delivery is changed: one closed in the meantime (its rule was
+        // deleted) stays closed.
+        let now = Utc::now();
+        match outcome {
+            DeliveryOutcome::Delivered { status } => {
+                let status = status as i64;
+                sqlx::query!(
+                    "UPDATE notification_deliveries \
+                     SET state = 'delivered', response_status = ?, last_error = NULL, finished_at = ? \
+                     WHERE id = ? AND state = 'pending'",
+                    status,
+                    now,
+                    id
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+            }
+            DeliveryOutcome::Retry { at, status, error } => {
+                let status = status.map(|s| s as i64);
+                sqlx::query!(
+                    "UPDATE notification_deliveries \
+                     SET next_attempt_at = ?, response_status = ?, last_error = ? \
+                     WHERE id = ? AND state = 'pending'",
+                    at,
+                    status,
+                    error,
+                    id
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+            }
+            DeliveryOutcome::Failed { status, error } => {
+                let status = status.map(|s| s as i64);
+                sqlx::query!(
+                    "UPDATE notification_deliveries \
+                     SET state = 'failed', response_status = ?, last_error = ?, finished_at = ? \
+                     WHERE id = ? AND state = 'pending'",
+                    status,
+                    error,
+                    now,
+                    id
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn next_notification_delivery_at(&self) -> Result<Option<DateTime<Utc>>> {
+        let rec = sqlx::query!(
+            r#"SELECT MIN(next_attempt_at) AS "next?: DateTime<Utc>"
+               FROM notification_deliveries WHERE state = 'pending'"#
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rec.next)
+    }
+
+    async fn await_notification_deliveries(&self) {
+        self.deliveries_notify.notified().await;
+    }
 }
 
 #[async_trait]

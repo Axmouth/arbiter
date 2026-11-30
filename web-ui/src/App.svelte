@@ -11,6 +11,7 @@
   import NotFoundPage from './pages/NotFoundPage.svelte'
   import RunPage from './pages/RunPage.svelte'
   import RunsPage from './pages/RunsPage.svelte'
+  import AlertsPage from './pages/settings/AlertsPage.svelte'
   import ConnectionsPage from './pages/settings/ConnectionsPage.svelte'
   import KeyholdersPage from './pages/settings/KeyholdersPage.svelte'
   import SecretsPage from './pages/settings/SecretsPage.svelte'
@@ -20,7 +21,7 @@
 
   type View =
     | { page: 'overview' | 'jobs' | 'job-new' | 'runs' | 'workers' | 'api' | 'login' | 'not-found' }
-    | { page: 'connections' | 'secrets' | 'users' | 'tenants' | 'keyholders' }
+    | { page: 'connections' | 'secrets' | 'alerts' | 'users' | 'tenants' | 'keyholders' }
     | { page: 'job' | 'job-edit' | 'run'; id: string }
 
   // Fixed paths are checked before patterns, so "/jobs/new" is not read as a job id.
@@ -43,6 +44,8 @@
         return { page: 'connections' }
       case '/settings/secrets':
         return { page: 'secrets' }
+      case '/settings/alerts':
+        return { page: 'alerts' }
       case '/settings/users':
         return { page: 'users' }
       case '/settings/tenants':
@@ -74,6 +77,7 @@
     workers: 'workers',
     connections: 'settings',
     secrets: 'settings',
+    alerts: 'settings',
     users: 'settings',
     tenants: 'settings',
     keyholders: 'settings',
@@ -117,6 +121,8 @@
       <ConnectionsPage />
     {:else if view.page === 'secrets'}
       <SecretsPage />
+    {:else if view.page === 'alerts'}
+      <AlertsPage />
     {:else if view.page === 'users'}
       <UsersPage />
     {:else if view.page === 'tenants'}

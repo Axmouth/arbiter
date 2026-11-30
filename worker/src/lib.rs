@@ -13,6 +13,9 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub mod notify;
+pub use notify::run_notifier_loop;
+
 /// Optional secret resolver shared with run execution. `None` disables secret refs.
 pub type Secrets = Option<Arc<dyn SecretResolver + Send + Sync>>;
 

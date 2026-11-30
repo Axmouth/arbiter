@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO notification_rules (id, tenant_id, name, job_id, url, signing_secret, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "f787471764978c07bcc75a86d0407b7ccdc7059c17a34fe68508acd096a15536"
+}

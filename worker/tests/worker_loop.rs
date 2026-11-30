@@ -388,6 +388,70 @@ impl ConfigStore for MockStore {
 }
 
 #[async_trait]
+impl arbiter_core::NotificationStore for MockStore {
+    async fn create_notification_rule(
+        &self,
+        _: Uuid,
+        _: &str,
+        _: Option<Uuid>,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<arbiter_core::NotificationRule> {
+        unimplemented!()
+    }
+    async fn get_notification_rule(
+        &self,
+        _: Uuid,
+        _: Option<Uuid>,
+    ) -> Result<Option<arbiter_core::NotificationRule>> {
+        unimplemented!()
+    }
+    async fn list_notification_rules(
+        &self,
+        _: Option<Uuid>,
+    ) -> Result<Vec<arbiter_core::NotificationRule>> {
+        unimplemented!()
+    }
+    async fn update_notification_rule(
+        &self,
+        _: Uuid,
+        _: arbiter_core::NotificationRuleUpdate,
+    ) -> Result<arbiter_core::NotificationRule> {
+        unimplemented!()
+    }
+    async fn delete_notification_rule(&self, _: Uuid) -> Result<()> {
+        unimplemented!()
+    }
+    async fn queue_test_delivery(&self, _: Uuid) -> Result<arbiter_core::NotificationDelivery> {
+        unimplemented!()
+    }
+    async fn list_notification_deliveries(
+        &self,
+        _: Uuid,
+        _: u32,
+    ) -> Result<Vec<arbiter_core::NotificationDelivery>> {
+        unimplemented!()
+    }
+    async fn claim_notification_deliveries(
+        &self,
+        _: u32,
+        _: u32,
+    ) -> Result<Vec<arbiter_core::ClaimedDelivery>> {
+        Ok(Vec::new())
+    }
+    async fn finish_notification_delivery(
+        &self,
+        _: Uuid,
+        _: arbiter_core::DeliveryOutcome,
+    ) -> Result<()> {
+        unimplemented!()
+    }
+    async fn next_notification_delivery_at(&self) -> Result<Option<DateTime<Utc>>> {
+        Ok(None)
+    }
+}
+
+#[async_trait]
 impl LogStore for MockStore {
     async fn append_run_log(&self, _: Uuid, _: u32, _: i64, _: LogStream, _: &str) -> Result<()> {
         unimplemented!()

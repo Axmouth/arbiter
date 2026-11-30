@@ -3,7 +3,7 @@ use arbiter_core::{ArbiterError, Clock, SecretAdmin, SecretResolver, SystemClock
 use arbiter_core::{Result, RuntimeDefaults, RuntimeSettings, SchedulerConfig, WorkerConfig};
 use arbiter_scheduler::run_scheduler_loop;
 use arbiter_store_pg::PgStore;
-use arbiter_worker::{Shutdown, run_worker_loop};
+use arbiter_worker::{Shutdown, run_notifier_loop, run_worker_loop};
 use fd_lock::RwLock;
 use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
@@ -193,6 +193,17 @@ async fn main() -> anyhow::Result<()> {
         })
     });
 
+    // Notifications are sent by the nodes that execute runs: they already make outbound
+    // requests for jobs and can read the secrets a signing key is kept in. The sender has
+    // a stop of its own, set after the worker has drained, so that word of a run that
+    // fails during the drain still goes out.
+    let notifier_stop = CancellationToken::new();
+    let notifier = cfg.roles.worker.then(|| {
+        let secrets: arbiter_worker::Secrets =
+            Some(secret_manager.clone() as Arc<dyn SecretResolver + Send + Sync>);
+        tokio::spawn(run_notifier_loop(store.clone(), secrets, notifier_stop.clone()))
+    });
+
     // API role. Without it there is no server, and this future only waits to be told to
     // stop.
     let api_stop = CancellationToken::new();
@@ -222,7 +233,8 @@ async fn main() -> anyhow::Result<()> {
     //    itself within seconds.
     // 2. The worker takes no more runs and waits for the ones in progress, then hands
     //    back whatever is left (arbiter_worker::drain_and_release).
-    // 3. The API keeps serving until then, so that a page that is open shows the last
+    // 3. Notifications still queued or in flight get a last pass.
+    // 4. The API keeps serving until then, so that a page that is open shows the last
     //    runs finishing, and a run page keeps receiving output.
     tracing::info!("{worker_id}: stop requested; send the signal again to stop without waiting for runs");
     if let Some(scheduler) = scheduler {
@@ -234,6 +246,14 @@ async fn main() -> anyhow::Result<()> {
             _ = worker => {}
         }
     }
+    notifier_stop.cancel();
+    if let Some(notifier) = notifier {
+        // It finishes the requests it has in flight. What is still queued stays queued
+        // for another node, or for this one once it is back.
+        if tokio::time::timeout(NOTIFIER_STOP_WAIT, notifier).await.is_err() {
+            tracing::debug!("notification requests did not end in {NOTIFIER_STOP_WAIT:?}");
+        }
+    }
     api_stop.cancel();
     if tokio::time::timeout(API_STOP_WAIT, &mut api).await.is_err() {
         tracing::debug!("open connections did not end in {API_STOP_WAIT:?}; closing them");
@@ -241,6 +261,10 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("{worker_id}: node stopped");
     Ok(())
 }
+
+/// How long the notification sender gets to finish the requests it has in flight. A
+/// little more than one request may take.
+const NOTIFIER_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// How long the API gets to finish open requests once the node has otherwise stopped.
 /// Event streams never end by themselves, so this is a limit and not an expectation.

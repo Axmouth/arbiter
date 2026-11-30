@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **170 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **188 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -70,6 +70,12 @@ at claim time:
   stops what is left and puts it back in the queue for another worker to start again. A
   second signal skips the wait. Exit code 0. Whatever stops the node has to allow the
   grace period plus a few seconds (`stop_grace_period` in Compose).
+- **Failure alerts:** a run that fails for good is posted as JSON to each address its
+  tenant has set up for all jobs or for that job, with an HMAC-SHA256 signature when the
+  rule has a key. The event and its deliveries are written in the transaction that marks
+  the run failed; nodes with the worker role send them, retrying six times over about
+  three hours. The address and the key can both be kept in secrets. See
+  `NOTIFICATIONS.md`, "What is built", for the request.
 - **Per-job concurrency limit** (`max_concurrency`, at least 1): a job never has more runs
   in progress than its limit, across all workers. Further due runs, "run now" included,
   wait in the queue and start oldest first as runs finish; a waiting run does not keep
@@ -174,6 +180,10 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 - **Tenants:** `POST/GET /tenants`.
 - **DB configs:** `POST/GET /db-configs`, `GET/PATCH/DELETE /db-configs/{id}`. One live
   connection per host, port, user and database inside a tenant; a taken target is a 409.
+- **Alerts (notification rules):** `POST/GET /notification-rules`,
+  `PATCH/DELETE /notification-rules/{id}`, `POST /notification-rules/{id}/test`,
+  `GET /notification-rules/{id}/deliveries`. Read by every role of the tenant, changed and
+  tested from the operator level up.
 - **Node keys:** `GET /node-keys`, `POST /node-keys/{id}/approve|revoke`,
   `DELETE /node-keys/{id}` (evict). System-admin only.
 - **Auth/users (`/api`):** `POST /login`, `POST /logout`, `GET /me`, `GET /users`,
@@ -194,13 +204,14 @@ request), Workers, Sign in, and an
 API reference rendered from `/apidoc/openapi.json`. Lists refetch on the SSE change pings.
 A Settings section holds the administration pages, each a list beside the form that adds to
 it: Connections (the DB configs; the password picks a secret or creates one in place),
-Secrets, Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
+Secrets, Alerts (where failed runs are reported, with a test button and each alert's recent
+messages), Users, Tenants, and Keyholders (approve / revoke / evict, replace the encryption
 key with live progress). Tabs, forms and buttons are offered by role and scope, as the
 server enforces them: a viewer sees no control that changes anything. See its README.
 
 ## Testing
 
-- `arbiter-store-tests`: 170 backend conformance cases (both backends).
+- `arbiter-store-tests`: 188 backend conformance cases (both backends).
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio

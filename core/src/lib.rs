@@ -895,6 +895,290 @@ pub trait LogStore {
     async fn run_log_size(&self, run_id: Uuid, attempt: u32) -> Result<LogSize>;
 }
 
+// ---------------------------------------------------------------------------------------
+// Events and notifications (see NOTIFICATIONS.md)
+//
+// An event is a record that something happened to a tenant's jobs. It is written in the
+// same transaction as the change it describes, together with one delivery per rule that
+// wants to hear of it, so that a crash between the two cannot lose the intent to notify.
+// Deliveries are then claimed and sent by nodes, with retries, like a small job queue.
+// ---------------------------------------------------------------------------------------
+
+/// What happened. The string form is what is stored and what a receiver sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub enum EventKind {
+    /// A run ended as failed, with no attempts left.
+    #[serde(rename = "run.failed")]
+    RunFailed,
+    /// Sent on request, to check that a rule's address receives.
+    #[serde(rename = "test")]
+    Test,
+}
+
+impl fmt::Display for EventKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            EventKind::RunFailed => "run.failed",
+            EventKind::Test => "test",
+        })
+    }
+}
+
+impl FromStr for EventKind {
+    type Err = ArbiterError;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "run.failed" => Ok(EventKind::RunFailed),
+            "test" => Ok(EventKind::Test),
+            _ => Err(ArbiterError::InvalidInput(format!("invalid event kind: {s}"))),
+        }
+    }
+}
+
+/// The job an event is about, as it was when the event was recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EventJob {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// The run an event is about, as it was when the event was recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EventRun {
+    pub id: Uuid,
+    pub scheduled_for: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub attempt: u32,
+    pub exit_code: Option<i32>,
+    /// The run's error text, cut to [`EVENT_ERROR_MAX_CHARS`].
+    pub error: Option<String>,
+}
+
+/// An event as stored and as sent: the body of a webhook request is this, as JSON. It
+/// carries copies, not references, so that it still says what happened after the job is
+/// renamed or the run is pruned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EventPayload {
+    pub id: Uuid,
+    pub kind: EventKind,
+    pub created_at: DateTime<Utc>,
+    pub tenant_id: Uuid,
+    pub job: Option<EventJob>,
+    pub run: Option<EventRun>,
+}
+
+/// Longest error text copied into an event. A run's error can be a whole stack trace or
+/// a query result; a notification needs enough to recognise the failure, not all of it.
+pub const EVENT_ERROR_MAX_CHARS: usize = 2000;
+
+impl EventPayload {
+    /// The event for a run that ended as failed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_failed(
+        id: Uuid,
+        created_at: DateTime<Utc>,
+        tenant_id: Uuid,
+        job: EventJob,
+        mut run: EventRun,
+    ) -> Self {
+        run.error = run.error.map(|e| {
+            if e.chars().count() > EVENT_ERROR_MAX_CHARS {
+                let mut cut: String = e.chars().take(EVENT_ERROR_MAX_CHARS).collect();
+                cut.push_str("...");
+                cut
+            } else {
+                e
+            }
+        });
+        Self { id, kind: EventKind::RunFailed, created_at, tenant_id, job: Some(job), run: Some(run) }
+    }
+
+    /// The event behind a "send a test" request.
+    pub fn test(id: Uuid, created_at: DateTime<Utc>, tenant_id: Uuid) -> Self {
+        Self { id, kind: EventKind::Test, created_at, tenant_id, job: None, run: None }
+    }
+}
+
+/// Where to send word of a tenant's failed runs: a web address that receives a POST for
+/// each one. Tenant-scoped like jobs and connections.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NotificationRule {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+    /// The one job the rule is about. `None` = every job of the tenant.
+    pub job_id: Option<Uuid>,
+    /// The address requests are posted to: an http or https URL, or a `secret:<name>`
+    /// reference when the address itself is kept in a secret.
+    pub url: String,
+    /// A `secret:<name>` reference to the key requests are signed with, so the receiver
+    /// can tell they are genuine. `None` = unsigned. Never plaintext.
+    pub signing_secret: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The changes of one edit to a rule. `None` leaves a field as it is; for the two fields
+/// that can be empty, `Some(None)` clears them.
+#[derive(Debug, Clone, Default)]
+pub struct NotificationRuleUpdate {
+    pub name: Option<String>,
+    pub enabled: Option<bool>,
+    pub job_id: Option<Option<Uuid>>,
+    pub url: Option<String>,
+    pub signing_secret: Option<Option<String>>,
+}
+
+/// Where a delivery stands. `Pending` covers both "not tried yet" and "waiting to be
+/// tried again".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum DeliveryState {
+    Pending,
+    Delivered,
+    Failed,
+}
+
+impl fmt::Display for DeliveryState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DeliveryState::Pending => "pending",
+            DeliveryState::Delivered => "delivered",
+            DeliveryState::Failed => "failed",
+        })
+    }
+}
+
+impl FromStr for DeliveryState {
+    type Err = ArbiterError;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "pending" => Ok(DeliveryState::Pending),
+            "delivered" => Ok(DeliveryState::Delivered),
+            "failed" => Ok(DeliveryState::Failed),
+            _ => Err(ArbiterError::InvalidInput(format!("invalid delivery state: {s}"))),
+        }
+    }
+}
+
+/// One event on its way to one rule's address, for display.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NotificationDelivery {
+    pub id: Uuid,
+    pub rule_id: Uuid,
+    pub event: EventPayload,
+    pub state: DeliveryState,
+    /// How many times sending was tried.
+    pub attempts: u32,
+    /// The HTTP status of the last try, when the receiver answered at all.
+    pub response_status: Option<u16>,
+    /// Why the last try did not count as delivered.
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    /// When it was delivered or given up on.
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// A delivery handed to a node to send.
+#[derive(Debug, Clone)]
+pub struct ClaimedDelivery {
+    pub id: Uuid,
+    /// The number of this try, counting from 1.
+    pub attempt: u32,
+    pub tenant_id: Uuid,
+    pub url: String,
+    pub signing_secret: Option<String>,
+    pub event: EventPayload,
+}
+
+/// What became of one try at sending a delivery.
+#[derive(Debug, Clone)]
+pub enum DeliveryOutcome {
+    Delivered { status: u16 },
+    /// Not delivered, to be tried again at `at`.
+    Retry { at: DateTime<Utc>, status: Option<u16>, error: String },
+    /// Not delivered, and given up on.
+    Failed { status: Option<u16>, error: String },
+}
+
+/// Rules, and the queue of deliveries they produce. Events themselves are written by the
+/// store as part of the change they describe (a run finalized as failed), not through
+/// this trait.
+#[async_trait]
+pub trait NotificationStore {
+    async fn create_notification_rule(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+        job_id: Option<Uuid>,
+        url: &str,
+        signing_secret: Option<&str>,
+    ) -> Result<NotificationRule>;
+
+    async fn get_notification_rule(
+        &self,
+        id: Uuid,
+        scope: Option<Uuid>,
+    ) -> Result<Option<NotificationRule>>;
+
+    /// Rules that are not deleted, by name. `scope` as for jobs: `None` = all tenants.
+    async fn list_notification_rules(&self, scope: Option<Uuid>) -> Result<Vec<NotificationRule>>;
+
+    async fn update_notification_rule(
+        &self,
+        id: Uuid,
+        changes: NotificationRuleUpdate,
+    ) -> Result<NotificationRule>;
+
+    /// Soft-delete. Deliveries already queued for the rule are not sent.
+    async fn delete_notification_rule(&self, id: Uuid) -> Result<()>;
+
+    /// Record a test event and queue it for this one rule, enabled or not.
+    async fn queue_test_delivery(&self, rule_id: Uuid) -> Result<NotificationDelivery>;
+
+    /// The rule's most recent deliveries, newest first.
+    async fn list_notification_deliveries(
+        &self,
+        rule_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<NotificationDelivery>>;
+
+    /// Take up to `limit` deliveries that are due, oldest first, for the caller to send.
+    /// Each is counted as tried and hidden from other callers for `lease_secs`; a caller
+    /// that dies before reporting back therefore costs one try and a delay, not the
+    /// delivery. Deliveries of deleted rules are not handed out.
+    async fn claim_notification_deliveries(
+        &self,
+        limit: u32,
+        lease_secs: u32,
+    ) -> Result<Vec<ClaimedDelivery>>;
+
+    /// Report what became of a claimed delivery.
+    async fn finish_notification_delivery(&self, id: Uuid, outcome: DeliveryOutcome) -> Result<()>;
+
+    /// When the next pending delivery is due, if there is one. May be in the past.
+    async fn next_notification_delivery_at(&self) -> Result<Option<DateTime<Utc>>>;
+
+    /// Resolve when a delivery may have been queued. Best-effort, same contract as
+    /// [`RunStore::await_runs_change`]: paired with a bounded sleep by the caller.
+    async fn await_notification_deliveries(&self) {
+        std::future::pending::<()>().await
+    }
+}
+
 pub trait Store:
     ApiStore
     + JobStore
@@ -905,6 +1189,7 @@ pub trait Store:
     + TenantStore
     + ConfigStore
     + LogStore
+    + NotificationStore
 {
 }
 

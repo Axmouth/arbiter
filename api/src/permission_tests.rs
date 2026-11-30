@@ -642,3 +642,142 @@ async fn a_job_limit_below_one_is_refused() {
     assert_eq!(set(0).await, StatusCode::BAD_REQUEST);
     assert_eq!(set(3).await, StatusCode::OK);
 }
+
+fn rule_body(name: &str) -> Value {
+    json!({ "name": name, "url": "https://hooks.example/arbiter", "jobId": null, "signingSecret": null })
+}
+
+impl World {
+    /// Creates a notification rule as `actor` and returns its id.
+    async fn rule(&self, actor: &Actor, name: &str) -> String {
+        let (status, data) = self
+            .send(Some(actor), Method::POST, "/api/v1/notification-rules", Some(rule_body(name)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "create rule as setup");
+        data["id"].as_str().expect("rule id").to_string()
+    }
+}
+
+#[tokio::test]
+async fn notification_rules_follow_roles_and_tenants() {
+    let w = world().await;
+    let rule = w.rule(&w.tenant_operator, "ops").await;
+    let path = format!("/api/v1/notification-rules/{rule}");
+
+    // Reading is for every role of the tenant.
+    let (status, list) =
+        w.send(Some(&w.tenant_viewer), Method::GET, "/api/v1/notification-rules", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().expect("a list").len(), 1);
+    assert_eq!(
+        w.status(&w.tenant_viewer, Method::GET, &format!("{path}/deliveries"), None).await,
+        StatusCode::OK
+    );
+
+    // Changing a rule, deleting it and asking for a test are not for viewers.
+    for (method, target, body) in [
+        (Method::POST, "/api/v1/notification-rules".to_string(), Some(rule_body("mine"))),
+        (Method::PATCH, path.clone(), Some(json!({ "enabled": false }))),
+        (Method::POST, format!("{path}/test"), None),
+        (Method::DELETE, path.clone(), None),
+    ] {
+        assert_eq!(
+            w.status(&w.tenant_viewer, method.clone(), &target, body).await,
+            StatusCode::FORBIDDEN,
+            "{method} {target} as a viewer"
+        );
+    }
+
+    // Another tenant neither sees the rule nor can act on it, and cannot tell it exists.
+    let (_, theirs) = w
+        .send(Some(&w.other_tenant_admin), Method::GET, "/api/v1/notification-rules", None)
+        .await;
+    assert!(theirs.as_array().expect("a list").is_empty());
+    for (method, target, body) in [
+        (Method::PATCH, path.clone(), Some(json!({ "enabled": false }))),
+        (Method::POST, format!("{path}/test"), None),
+        (Method::GET, format!("{path}/deliveries"), None),
+        (Method::DELETE, path.clone(), None),
+    ] {
+        assert_eq!(
+            w.status(&w.other_tenant_admin, method.clone(), &target, body).await,
+            StatusCode::NOT_FOUND,
+            "{method} {target} from another tenant"
+        );
+    }
+
+    // A system user sees every tenant's rules.
+    let (_, all) =
+        w.send(Some(&w.system_viewer), Method::GET, "/api/v1/notification-rules", None).await;
+    assert_eq!(all.as_array().expect("a list").len(), 1);
+
+    // The operator who made it can test, edit and delete it.
+    let (status, queued) =
+        w.send(Some(&w.tenant_operator), Method::POST, &format!("{path}/test"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queued["event"]["kind"], "test");
+    assert_eq!(queued["state"], "pending");
+    let (_, deliveries) =
+        w.send(Some(&w.tenant_viewer), Method::GET, &format!("{path}/deliveries"), None).await;
+    assert_eq!(deliveries.as_array().expect("a list").len(), 1);
+    let (status, edited) = w
+        .send(
+            Some(&w.tenant_admin),
+            Method::PATCH,
+            &path,
+            Some(json!({ "enabled": false, "signingSecret": "secret:hook" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["enabled"], false);
+    assert_eq!(edited["signingSecret"], "secret:hook");
+    assert_eq!(edited["name"], "ops", "untouched");
+    let (_, cleared) = w
+        .send(Some(&w.tenant_admin), Method::PATCH, &path, Some(json!({ "signingSecret": null })))
+        .await;
+    assert_eq!(cleared["signingSecret"], Value::Null, "null clears, absent leaves");
+    assert_eq!(cleared["enabled"], false);
+    assert_eq!(w.status(&w.tenant_operator, Method::DELETE, &path, None).await, StatusCode::OK);
+    assert_eq!(
+        w.status(&w.tenant_operator, Method::DELETE, &path, None).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_notification_rule_is_checked_before_it_is_stored() {
+    let w = world().await;
+    let create = |body: Value| {
+        w.status(&w.tenant_operator, Method::POST, "/api/v1/notification-rules", Some(body))
+    };
+    let with = |field: &str, value: Value| {
+        let mut body = rule_body("checked");
+        body[field] = value;
+        body
+    };
+
+    assert_eq!(create(with("name", json!("  "))).await, StatusCode::BAD_REQUEST);
+    for address in ["not a url", "ftp://files.example/x", "hooks.example/arbiter", "secret:"] {
+        assert_eq!(create(with("url", json!(address))).await, StatusCode::BAD_REQUEST, "{address}");
+    }
+    // An address kept in a secret is named, not written out.
+    assert_eq!(create(with("url", json!("secret:slack-hook"))).await, StatusCode::OK);
+    // The signing key is never taken as plain text.
+    assert_eq!(create(with("signingSecret", json!("hunter2"))).await, StatusCode::BAD_REQUEST);
+    assert_eq!(create(with("signingSecret", json!("secret:hook-key"))).await, StatusCode::OK);
+
+    // A rule can single out a job of its own tenant only.
+    let own_job = w.job(&w.tenant_operator, "mine").await;
+    let foreign_job = w.job(&w.other_tenant_admin, "theirs").await;
+    assert_eq!(create(with("jobId", json!(own_job))).await, StatusCode::OK);
+    assert_eq!(create(with("jobId", json!(foreign_job))).await, StatusCode::BAD_REQUEST);
+    assert_eq!(create(with("jobId", json!(Uuid::new_v4()))).await, StatusCode::BAD_REQUEST);
+
+    let rule = w.rule(&w.tenant_operator, "edited").await;
+    let path = format!("/api/v1/notification-rules/{rule}");
+    let edit = |body: Value| w.status(&w.tenant_operator, Method::PATCH, &path, Some(body));
+    assert_eq!(edit(json!({ "url": "nope" })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(edit(json!({ "jobId": foreign_job })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(edit(json!({ "jobId": own_job })).await, StatusCode::OK);
+    assert_eq!(edit(json!({ "jobId": null })).await, StatusCode::OK);
+}

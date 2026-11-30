@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO notification_deliveries (id, rule_id, event_id, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "72404d3a4fc904427d2f563c2052e6fc888a131bed6100bc8f1cf435dff3b929"
+}

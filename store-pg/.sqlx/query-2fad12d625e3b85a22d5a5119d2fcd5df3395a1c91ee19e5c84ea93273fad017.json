@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_deliveries\n               SET state = 'failed', last_error = 'the rule was deleted', finished_at = now()\n               WHERE rule_id = $1 AND state = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2fad12d625e3b85a22d5a5119d2fcd5df3395a1c91ee19e5c84ea93273fad017"
+}

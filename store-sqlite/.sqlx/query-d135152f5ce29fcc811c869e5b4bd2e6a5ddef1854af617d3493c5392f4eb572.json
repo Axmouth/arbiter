@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.id AS \"id!: Uuid\", d.state AS \"state!\", d.attempts AS \"attempts!: i64\",\n                      d.response_status, d.last_error,\n                      d.created_at AS \"created_at!: DateTime<Utc>\",\n                      d.finished_at AS \"finished_at?: DateTime<Utc>\",\n                      e.payload AS \"payload!\"\n               FROM notification_deliveries d JOIN events e ON e.id = d.event_id\n               WHERE d.rule_id = ?\n               ORDER BY d.created_at DESC, d.id\n               LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "state!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "attempts!: i64",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "response_status",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "last_error",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at!: DateTime<Utc>",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "finished_at?: DateTime<Utc>",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "payload!",
+        "ordinal": 7,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "d135152f5ce29fcc811c869e5b4bd2e6a5ddef1854af617d3493c5392f4eb572"
+}
