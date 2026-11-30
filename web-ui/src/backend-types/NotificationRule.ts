@@ -8,7 +8,12 @@ export type NotificationRule = { id: string, tenantId: string, name: string, ena
 /**
  * The one job the rule is about. `None` = every job of the tenant.
  */
-jobId: string | null, url: string, 
+jobId: string | null, 
+/**
+ * The address requests are posted to: an http or https URL, or a `secret:<name>`
+ * reference when the address itself is kept in a secret.
+ */
+url: string, 
 /**
  * A `secret:<name>` reference to the key requests are signed with, so the receiver
  * can tell they are genuine. `None` = unsigned. Never plaintext.

@@ -104,3 +104,33 @@ pub struct UpdateJobRequest {
     /// If present, replace the job's environment variables (replace-all).
     pub env: Option<HashMap<String, String>>,
 }
+
+/// A new notification rule: where to send word when a run of the tenant fails.
+#[derive(Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CreateNotificationRuleRequest {
+    pub name: String,
+    /// An http or https URL, or `secret:<name>` when the address itself is kept in a
+    /// secret (many receivers put a token in it).
+    pub url: String,
+    /// The one job the rule is about. Absent or null: every job of the tenant.
+    pub job_id: Option<uuid::Uuid>,
+    /// `secret:<name>`: the key requests are signed with. Absent or null: unsigned.
+    pub signing_secret: Option<String>,
+}
+
+/// An edit to a notification rule. Absent fields are left unchanged. `jobId` and
+/// `signingSecret` can be cleared by sending null.
+#[derive(Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpdateNotificationRuleRequest {
+    pub name: Option<String>,
+    pub enabled: Option<bool>,
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "some_option")]
+    pub job_id: Option<Option<uuid::Uuid>>,
+    #[serde(default, deserialize_with = "some_option")]
+    pub signing_secret: Option<Option<String>>,
+}

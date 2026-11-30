@@ -1,7 +1,68 @@
-# Notifications, webhooks, triggers, sensors (brainstorm notes)
+# Notifications, webhooks, triggers, sensors
 
-> Status: **BRAINSTORM, not a spec.** Rough notes from a design discussion, parked for later.
+> Status: the first part is built and described under "What is built". The rest of this
+> file is **BRAINSTORM, not a spec**: rough notes from a design discussion.
 > Pairs with [WORKFLOWS.md](WORKFLOWS.md) (the trigger and event-driven sides converge there).
+
+## What is built
+
+The event layer with one kind of event and one channel: a run that fails for good is sent
+as an HTTP POST to the addresses a tenant has set up. In the interface these are "Alerts"
+(Settings); in the API and the schema, notification rules.
+
+**Events.** When a run is finalized as failed, the store writes an event in the same
+transaction, with copies of what a reader needs (job name, run times, attempt, exit code,
+error text cut to 2000 characters). A run put off for a retry is not finalized, so only
+the failure that ends a run is an event. Success and cancellation are not events yet.
+
+**Rules.** A rule belongs to a tenant and covers all of its jobs or one. It has an
+address and, optionally, a signing key. The key is always a `secret:<name>` reference.
+The address may be one too, for receivers that put a token in the address: every role
+that can read rules would otherwise see it. Reading rules is open to all roles of the
+tenant; changing them and sending a test need the operator level.
+
+**Deliveries.** For each enabled rule that covers the job, a delivery is written along
+with the event (the outbox). Nodes with the worker role claim deliveries that are due,
+send them, and record the outcome. A claim counts the try and hides the delivery from
+other nodes for two minutes; a node that dies mid-send costs one try and that delay.
+
+**The request.**
+
+```
+POST <the rule's address>
+Content-Type: application/json
+User-Agent: arbiter/<version>
+X-Arbiter-Event: run.failed            (or "test")
+X-Arbiter-Delivery: <delivery id>      (the same on every try)
+X-Arbiter-Signature: sha256=<hex>      (only when the rule has a signing key)
+
+{
+  "id": "<event id>",
+  "kind": "run.failed",
+  "createdAt": "2026-12-01T01:03:27.512Z",
+  "tenantId": "<tenant id>",
+  "job": { "id": "<job id>", "name": "nightly-export" },
+  "run": {
+    "id": "<run id>",
+    "scheduledFor": "...", "startedAt": "...", "finishedAt": "...",
+    "attempt": 1, "exitCode": 3, "error": null
+  }
+}
+```
+
+The signature is the HMAC-SHA256 of the body, exactly as sent, under the signing key. A
+test event has `"kind": "test"` and null for `job` and `run`.
+
+**What counts as delivered.** Any 2xx answer within 10 seconds. Redirects are not
+followed: a redirected POST arrives as a GET without its body. Everything else is tried
+again after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 2 hours, and given up on
+after the sixth try. Delivery is at least once: a receiver that answered too slowly to be
+heard sees the same delivery id again.
+
+**Not built:** the in-app inbox, other channels (email, chat formats), other events
+(recovery, repeated failures, a worker going offline, a run taking too long), rules
+choosing which events they want, a link back to the run (the node does not know its own
+public address), and the policy layer below (grouping, rate limits, muting).
 
 ## What turned out to be redundant
 

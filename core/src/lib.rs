@@ -1019,6 +1019,8 @@ pub struct NotificationRule {
     pub enabled: bool,
     /// The one job the rule is about. `None` = every job of the tenant.
     pub job_id: Option<Uuid>,
+    /// The address requests are posted to: an http or https URL, or a `secret:<name>`
+    /// reference when the address itself is kept in a secret.
     pub url: String,
     /// A `secret:<name>` reference to the key requests are signed with, so the receiver
     /// can tell they are genuine. `None` = unsigned. Never plaintext.

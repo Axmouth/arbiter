@@ -200,7 +200,25 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 
 - `[DONE]` Real-time log capture + streaming: output is stored as append-only chunks while
   a run executes and the run page follows it over the per-run event stream (see section 8).
-- `[PLANNED]` Failure notifications — webhook first, email later.
+- `[DONE]` Failure notifications, webhook first: a run that fails for good is posted to
+  the addresses a tenant has set up (Settings, Alerts), signed if the rule has a key,
+  retried six times over about three hours, with each rule showing what became of its
+  recent messages. Built as the event layer of `NOTIFICATIONS.md` (see "What is built"
+  there): the event and its deliveries are written with the failed state, and worker
+  nodes claim and send them. Left open:
+  - `[PLANNED]` Say more in the message: a shell job that exits non-zero has no error
+    text, so the receiver gets the exit code and nothing else. The end of the run's
+    output, and a link to the run (needs a configured public address), would make the
+    message useful without opening Arbiter.
+  - `[PLANNED]` More events over the same layer: recovery after a failure, repeated
+    failures, a run waiting too long, a worker going offline. Rules then need to say which
+    events they want; today a rule means "failed runs".
+  - `[PLANNED]` The in-app inbox: the events are stored but nothing lists them.
+  - `[PLANNED]` Message formats for chat tools. The body is Arbiter's own JSON, which a
+    chat webhook does not render; today that takes a small adapter on the receiving side.
+  - `[IDEA]` Email as a channel.
+  - `[PLANNED]` An address is as trusted as an HTTP job's: a tenant operator can make a
+    worker node send a POST anywhere the node can reach, including inside its network.
 - `[IDEA]` Job/event chaining — run B on success/failure of A (high value; defer if
   forced).
 - `[IDEA]` Custom inbound webhooks that trigger (templated) jobs. Needs a mechanism to
@@ -490,8 +508,11 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   but never changes a table that is already there. Needed before anyone is asked to keep
   data across an upgrade: versioned migrations for both backends, applied at start.
   Changes waiting on this so far: `job_runner_shell.timeout_sec`, the per-tenant unique
-  indexes on connections (replacing a table constraint), and `job_runs_running_job_idx`
-  (an index only: without it claims are correct but count a job's whole history).
+  indexes on connections (replacing a table constraint), `job_runs_running_job_idx`
+  (an index only: without it claims are correct but count a job's whole history), and
+  the three notification tables with their indexes (`events`, `notification_rules`,
+  `notification_deliveries`). Without those tables a PostgreSQL node cannot record a
+  failed run, so this one is not optional.
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).

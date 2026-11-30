@@ -70,6 +70,12 @@ at claim time:
   stops what is left and puts it back in the queue for another worker to start again. A
   second signal skips the wait. Exit code 0. Whatever stops the node has to allow the
   grace period plus a few seconds (`stop_grace_period` in Compose).
+- **Failure alerts:** a run that fails for good is posted as JSON to each address its
+  tenant has set up for all jobs or for that job, with an HMAC-SHA256 signature when the
+  rule has a key. The event and its deliveries are written in the transaction that marks
+  the run failed; nodes with the worker role send them, retrying six times over about
+  three hours. The address and the key can both be kept in secrets. See
+  `NOTIFICATIONS.md`, "What is built", for the request.
 - **Per-job concurrency limit** (`max_concurrency`, at least 1): a job never has more runs
   in progress than its limit, across all workers. Further due runs, "run now" included,
   wait in the queue and start oldest first as runs finish; a waiting run does not keep
@@ -174,6 +180,10 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 - **Tenants:** `POST/GET /tenants`.
 - **DB configs:** `POST/GET /db-configs`, `GET/PATCH/DELETE /db-configs/{id}`. One live
   connection per host, port, user and database inside a tenant; a taken target is a 409.
+- **Alerts (notification rules):** `POST/GET /notification-rules`,
+  `PATCH/DELETE /notification-rules/{id}`, `POST /notification-rules/{id}/test`,
+  `GET /notification-rules/{id}/deliveries`. Read by every role of the tenant, changed and
+  tested from the operator level up.
 - **Node keys:** `GET /node-keys`, `POST /node-keys/{id}/approve|revoke`,
   `DELETE /node-keys/{id}` (evict). System-admin only.
 - **Auth/users (`/api`):** `POST /login`, `POST /logout`, `GET /me`, `GET /users`,
