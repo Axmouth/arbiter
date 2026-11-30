@@ -11,7 +11,7 @@ use std::sync::Arc;
 // `Store` brings its supertrait methods (ApiStore/JobStore/RunStore/WorkerStore)
 // into scope for `dyn Store`, so only the trait and the data types are imported.
 use arbiter_core::{
-    DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
+    ArbiterError, DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
     MisfirePolicy, ResultStatus, RetryConfig, RunFilter, RunOutcome, RunnerConfig, Store,
     UserRole, WorkerRecord,
 };
@@ -528,6 +528,18 @@ pub fn cases() -> Vec<Case> {
             name: "scoped_by_tenant",
             needs: &[],
             run: |s| Box::pin(config_scoped_by_tenant(s)),
+        },
+        Case {
+            group: "config",
+            name: "target_unique_within_a_tenant",
+            needs: &[],
+            run: |s| Box::pin(config_target_unique_within_a_tenant(s)),
+        },
+        Case {
+            group: "config",
+            name: "deleted_target_can_be_added_again",
+            needs: &[],
+            run: |s| Box::pin(config_deleted_target_can_be_added_again(s)),
         },
     ]
 }
@@ -2738,6 +2750,75 @@ async fn config_scoped_by_tenant(store: StoreRef) {
         store.get_db_config(c2.id, None).await.expect("get").is_some(),
         "a system caller sees all tenants"
     );
+}
+
+// One live connection per target (host, port, user, database) inside a tenant. Another
+// tenant may point at the same database, and neither learns of the other.
+async fn config_target_unique_within_a_tenant(store: StoreRef) {
+    let t1 = store.create_tenant("uniq-t1").await.expect("create_tenant");
+    let t2 = store.create_tenant("uniq-t2").await.expect("create_tenant");
+    let mk = |tenant: Uuid, name: &'static str, engine: DbEngine| {
+        let store = store.clone();
+        async move {
+            store
+                .create_db_config(tenant, engine, name, "db.shared", 5432, "app", "secret:p", "main")
+                .await
+        }
+    };
+
+    mk(t1.id, "first", DbEngine::PgSql).await.expect("first connection");
+    let again = mk(t1.id, "second", DbEngine::PgSql).await;
+    assert!(
+        matches!(again, Err(ArbiterError::Conflict(_))),
+        "the same target twice in one tenant is a conflict, got {again:?}"
+    );
+    mk(t2.id, "theirs", DbEngine::PgSql)
+        .await
+        .expect("another tenant may use the same target");
+    // The two engines keep separate books.
+    mk(t1.id, "as-mysql", DbEngine::MySql)
+        .await
+        .expect("the same target under the other engine");
+
+    // Moving an existing connection onto a taken target is refused the same way.
+    let other = store
+        .create_db_config(t1.id, DbEngine::PgSql, "other", "db.other", 5432, "app", "secret:p", "main")
+        .await
+        .expect("a different target");
+    let moved = store
+        .update_db_config(other.id, None, Some("db.shared"), None, None, None, None)
+        .await;
+    assert!(
+        matches!(moved, Err(ArbiterError::Conflict(_))),
+        "an update onto a taken target is a conflict, got {moved:?}"
+    );
+}
+
+// A deleted connection is only marked deleted. It must not keep its target reserved.
+async fn config_deleted_target_can_be_added_again(store: StoreRef) {
+    let mk = || {
+        let store = store.clone();
+        async move {
+            store
+                .create_db_config(
+                    DEFAULT_TENANT_ID,
+                    DbEngine::PgSql,
+                    "warehouse",
+                    "db.reused",
+                    5432,
+                    "app",
+                    "secret:p",
+                    "main",
+                )
+                .await
+        }
+    };
+    let first = mk().await.expect("create");
+    store.delete_db_config(first.id).await.expect("delete");
+    let second = mk().await.expect("the target of a deleted connection is free again");
+    assert_ne!(first.id, second.id);
+    let listed = store.list_db_configs(None).await.expect("list");
+    assert_eq!(listed.iter().filter(|c| c.host == "db.reused").count(), 1);
 }
 
 async fn durability_definitions_survive(handle: Box<dyn DurableHandle>) {

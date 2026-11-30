@@ -34,6 +34,16 @@ fn db<E: std::fmt::Display>(e: E) -> ArbiterError {
     ArbiterError::DatabaseError(e.to_string())
 }
 
+/// Like [`db`], but a broken unique rule becomes `Conflict`, as it does in store-pg.
+fn db_or_conflict(e: sqlx::Error) -> ArbiterError {
+    if let sqlx::Error::Database(dberr) = &e
+        && dberr.is_unique_violation()
+    {
+        return ArbiterError::Conflict("Object".to_string());
+    }
+    db(e)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mk_run(
     id: Uuid,
@@ -1905,7 +1915,7 @@ impl ConfigStore for SqliteStore {
                 )
                 .execute(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(db_or_conflict)?;
             }
             DbEngine::MySql => {
                 sqlx::query!(
@@ -1915,7 +1925,7 @@ impl ConfigStore for SqliteStore {
                 )
                 .execute(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(db_or_conflict)?;
             }
         }
         Ok(SharedDbConfig {
@@ -2027,7 +2037,7 @@ impl ConfigStore for SqliteStore {
                 )
                 .execute(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(db_or_conflict)?;
             }
             DbEngine::MySql => {
                 sqlx::query!(
@@ -2041,7 +2051,7 @@ impl ConfigStore for SqliteStore {
                 )
                 .execute(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(db_or_conflict)?;
             }
         }
         self.get_db_config(id, None)

@@ -565,11 +565,11 @@ password would be persisted in `job_runs.config_snapshot`. Plan:
   creates/deletes; values are write-only (a create form, never shown back).
   `[DONE]` Writes need Operator or Admin, like the rest of the API.
 - `[PLANNED]` HTTP auth and SSH configs should reuse the same secret store when they land.
-- `[BUG]` A connection (DB config) is unique on host + port + username + database across
-  all tenants, and deleted ones still count (`pgsql_configs` / `mysql_configs`, both
-  stores). So a second tenant cannot register the database another tenant uses, a deleted
-  connection cannot be added again, and both fail as a 500 with the database's error text.
-  Wanted: unique per tenant among connections that are not deleted, and a 409 that says so.
+- `[DONE]` A connection (DB config) is unique on host + port + username + database inside a
+  tenant, among connections that are not deleted (partial unique indexes on
+  `pgsql_configs` / `mysql_configs`, both stores; conformance `config::target_unique_*`
+  and `config::deleted_target_*`). A taken target answers 409. Before, the rule spanned
+  all tenants and counted deleted rows, and failed as a 500.
 - `[PLANNED]` Decisions to confirm: encryption crate (e.g. `chacha20poly1305`/`aes-gcm`),
   master-key source, and the enforcing conformance angle (assert resolved snapshots never
   embed plaintext secrets).

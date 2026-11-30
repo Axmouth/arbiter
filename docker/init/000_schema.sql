@@ -99,7 +99,6 @@ CREATE TABLE pgsql_configs (
     password_secret TEXT NOT NULL,     -- eventually a reference to secrets
     database TEXT NOT NULL,
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001' REFERENCES tenants(id),
-    UNIQUE(host, port, username, database),
     deleted_at TIMESTAMPTZ DEFAULT NULL
 );
 
@@ -113,9 +112,19 @@ CREATE TABLE mysql_configs (
     password_secret TEXT NOT NULL,
     database TEXT NOT NULL,
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001' REFERENCES tenants(id),
-    UNIQUE(host, port, username, database),
     deleted_at TIMESTAMPTZ DEFAULT NULL
 );
+
+-- A tenant may hold one live connection per target (host, port, user, database).
+-- Partial indexes, so that deleted connections do not count and the same target can be
+-- added again, and keyed by tenant, so that one tenant's connections neither block nor
+-- reveal another's. A plain UNIQUE on the target did both.
+CREATE UNIQUE INDEX pgsql_configs_target_per_tenant
+    ON pgsql_configs (tenant_id, host, port, username, database)
+    WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX mysql_configs_target_per_tenant
+    ON mysql_configs (tenant_id, host, port, username, database)
+    WHERE deleted_at IS NULL;
 
 ----------------------------
 -- Runner Config Tables
