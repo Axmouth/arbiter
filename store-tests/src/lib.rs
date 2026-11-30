@@ -290,6 +290,24 @@ pub fn cases() -> Vec<Case> {
             run: |s| Box::pin(reaper_idempotent(s)),
         },
         Case {
+            group: "reaper",
+            name: "requeued_run_starts_with_clean_output",
+            needs: &[],
+            run: |s| Box::pin(reaper_requeued_run_clean_output(s)),
+        },
+        Case {
+            group: "release",
+            name: "hands_back_only_that_workers_runs",
+            needs: &[],
+            run: |s| Box::pin(release_only_that_worker(s)),
+        },
+        Case {
+            group: "release",
+            name: "released_run_starts_again_clean",
+            needs: &[],
+            run: |s| Box::pin(release_run_starts_again_clean(s)),
+        },
+        Case {
             group: "listing",
             name: "after_cursor_direction",
             needs: &[],
@@ -1463,6 +1481,98 @@ async fn reaper_requeues_dead(store: StoreRef) {
         .await
         .expect("claim_job_runs");
     assert_eq!(again.len(), 1, "requeued run should be claimable again");
+}
+
+// A requeued run executes again under the same attempt number, and its output is keyed by
+// run, attempt and sequence. Output left from the execution that was cut short would sit
+// under the same keys, and the new execution's first chunks would be dropped as duplicates.
+async fn reaper_requeued_run_clean_output(store: StoreRef) {
+    let job = seed_job(&store, Some("* * * * *"), true).await;
+    store
+        .insert_job_run_if_missing(job, Utc::now() - Duration::seconds(30))
+        .await
+        .expect("insert run");
+    let worker = seed_worker(&store).await;
+    let first = store.claim_job_runs(worker, 1).await.expect("claim");
+    let run = first[0].id;
+    store.append_run_log(run, 1, 0, LogStream::Stdout, "first try, line 1").await.expect("append");
+    store.append_run_log(run, 1, 1, LogStream::Stdout, "first try, line 2").await.expect("append");
+
+    set_last_seen(&store, worker, Utc::now() - Duration::seconds(3600)).await;
+    assert_eq!(store.reclaim_dead_workers_jobs(60).await.expect("reclaim"), 1);
+    assert!(
+        store.read_run_log(run, 1, None, 10).await.expect("read").is_empty(),
+        "the cut-short execution leaves no output behind"
+    );
+
+    let other = seed_worker(&store).await;
+    let again = store.claim_job_runs(other, 1).await.expect("claim");
+    assert_eq!(again[0].id, run);
+    assert_eq!(again[0].attempt, 1, "a requeue is not a retry");
+    store.append_run_log(run, 1, 0, LogStream::Stdout, "second try").await.expect("append");
+    let log = store.read_run_log(run, 1, None, 10).await.expect("read");
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].content, "second try", "the new execution's output is what is kept");
+}
+
+// A stopping worker hands back its own running runs and nothing else: not another
+// worker's, not finished ones, not ones still queued.
+async fn release_only_that_worker(store: StoreRef) {
+    let job = seed_job(&store, Some("* * * * *"), true).await;
+    for i in 1..=4 {
+        store
+            .insert_job_run_if_missing(job, Utc::now() - Duration::seconds(i * 10))
+            .await
+            .expect("insert run");
+    }
+    let stopping = seed_worker(&store).await;
+    let staying = seed_worker(&store).await;
+    let mine = store.claim_job_runs(stopping, 2).await.expect("claim");
+    let theirs = store.claim_job_runs(staying, 1).await.expect("claim");
+    assert_eq!((mine.len(), theirs.len()), (2, 1));
+    finish(&store, mine[0].id).await;
+
+    assert_eq!(
+        store.release_worker_runs(stopping).await.expect("release"),
+        1,
+        "one run of the stopping worker was still in progress"
+    );
+    assert_eq!(store.release_worker_runs(stopping).await.expect("release"), 0, "nothing left");
+
+    let state_of = |id: Uuid| {
+        let store = store.clone();
+        async move { store.get_run(id, None).await.expect("get_run").expect("run exists") }
+    };
+    let finished = state_of(mine[0].id).await;
+    assert!(matches!(finished.state, JobRunState::Succeeded), "a finished run stays finished");
+    let released = state_of(mine[1].id).await;
+    assert!(matches!(released.state, JobRunState::Queued));
+    assert!(released.worker_id.is_none(), "a released run belongs to no worker");
+    assert!(released.started_at.is_none());
+    let other = state_of(theirs[0].id).await;
+    assert!(matches!(other.state, JobRunState::Running), "another worker's run is untouched");
+    assert_eq!(other.worker_id, Some(staying));
+}
+
+// A released run is due at once, frees its job's slot, and starts again from nothing.
+async fn release_run_starts_again_clean(store: StoreRef) {
+    let (job, times) = seed_limited_job(&store, "handed-back", 1, 2, 100).await;
+    let stopping = seed_worker(&store).await;
+    let first = store.claim_job_runs(stopping, 10).await.expect("claim");
+    assert_eq!(first.len(), 1);
+    let run = first[0].id;
+    store.append_run_log(run, 1, 0, LogStream::Stdout, "before the stop").await.expect("append");
+
+    assert_eq!(store.release_worker_runs(stopping).await.expect("release"), 1);
+    assert_eq!(running_count(&store, job).await, 0);
+    assert!(store.read_run_log(run, 1, None, 10).await.expect("read").is_empty());
+
+    let next = seed_worker(&store).await;
+    let again = store.claim_job_runs(next, 10).await.expect("claim");
+    assert_eq!(again.len(), 1, "the job's one slot is free again");
+    assert_eq!(again[0].id, run, "the released run is the oldest, so it goes first");
+    assert_eq!(again[0].scheduled_for, times[0]);
+    assert_eq!(again[0].attempt, 1, "being handed back is not a retry");
 }
 
 async fn reaper_spares_live(store: StoreRef) {

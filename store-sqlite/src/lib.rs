@@ -689,16 +689,57 @@ impl WorkerStore for SqliteStore {
 
     async fn reclaim_dead_workers_jobs(&self, dead_after_secs: u32) -> Result<u64> {
         let threshold = Utc::now() - Duration::seconds(dead_after_secs as i64);
+        // A transaction: the runs go back to the queue and lose the output of the attempt
+        // that was cut short together, or not at all. The output goes first, while the
+        // runs can still be told apart by their state.
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query!(
+            "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( \
+                 SELECT id, attempt FROM job_runs \
+                 WHERE state = 'running' \
+                   AND worker_id IN (SELECT id FROM workers WHERE last_seen < ?))",
+            threshold
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let res = sqlx::query!(
             "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL \
              WHERE state = 'running' AND worker_id IN (SELECT id FROM workers WHERE last_seen < ?)",
             threshold
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         if res.rows_affected() > 0 {
             self.workers_notify.notify_waiters();
+            self.runs_notify.notify_waiters();
+        }
+        Ok(res.rows_affected())
+    }
+
+    async fn release_worker_runs(&self, worker_id: Uuid) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query!(
+            "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( \
+                 SELECT id, attempt FROM job_runs WHERE state = 'running' AND worker_id = ?)",
+            worker_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let res = sqlx::query!(
+            "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL \
+             WHERE state = 'running' AND worker_id = ?",
+            worker_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        if res.rows_affected() > 0 {
+            // The runs are claimable again: wake the workers that will take them.
             self.runs_notify.notify_waiters();
         }
         Ok(res.rows_affected())

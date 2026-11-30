@@ -112,6 +112,9 @@ impl WorkerStore for MockStore {
     async fn reclaim_dead_workers_jobs(&self, _dead_after_secs: u32) -> Result<u64> {
         Ok(0)
     }
+    async fn release_worker_runs(&self, _worker_id: Uuid) -> Result<u64> {
+        Ok(0)
+    }
     async fn am_i_leader(&self) -> Result<bool> {
         Ok(false)
     }
