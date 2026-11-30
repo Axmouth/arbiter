@@ -114,6 +114,13 @@ pub struct WorkerSettings {
     /// truncated with a marker so a runaway job cannot fill storage. `0` = no cap.
     /// Default 10 MiB.
     pub max_log_bytes: u64,
+    /// How long a node that was asked to stop waits for its runs in progress to finish.
+    /// Runs still going after that are stopped and put back in the queue, where another
+    /// worker (or this node, once restarted) starts them again from the beginning. `0` =
+    /// do not wait. Whatever stops the node has to allow at least this long plus a few
+    /// seconds before it kills the process (`docker stop -t`, `stop_grace_period`,
+    /// `terminationGracePeriodSeconds`). Default 30.
+    pub shutdown_grace_secs: u64,
 }
 
 impl Default for WorkerSettings {
@@ -121,6 +128,7 @@ impl Default for WorkerSettings {
         Self {
             claim_backstop_secs: 300,
             max_log_bytes: 10 * 1024 * 1024,
+            shutdown_grace_secs: 30,
         }
     }
 }
@@ -192,6 +200,11 @@ impl NodeConfig {
                 WorkerSettings::default().max_log_bytes as i64,
             )
             .map_err(|e| ArbiterError::ValidationError(e.to_string()))?
+            .set_default(
+                "worker.shutdown_grace_secs",
+                WorkerSettings::default().shutdown_grace_secs as i64,
+            )
+            .map_err(|e| ArbiterError::ValidationError(e.to_string()))?
             .set_default("node.data_dir", NodeSettings::default().data_dir)
             .map_err(|e| ArbiterError::ValidationError(e.to_string()))?
             .set_default("node.identity_path", NodeSettings::default().identity_path)
@@ -228,6 +241,12 @@ impl NodeConfig {
             .set_override_option(
                 "node.identity_path",
                 std::env::var("ARBITER_NODE_IDENTITY").ok(),
+            )
+            .map_err(|e| ArbiterError::ValidationError(e.to_string()))?
+            // The value a container is most likely to set, next to its stop timeout.
+            .set_override_option(
+                "worker.shutdown_grace_secs",
+                std::env::var("ARBITER_WORKER_SHUTDOWN_GRACE_SECS").ok(),
             )
             .map_err(|e| ArbiterError::ValidationError(e.to_string()))?
             .set_override_option(

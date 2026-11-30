@@ -376,6 +376,9 @@ pub struct WorkerConfig {
     pub tick_interval_ms: u64,
     pub heartbeat_interval_ms: u64,
     pub dead_after_secs: u32,
+    /// How long a stopping worker waits for runs in progress to finish before it ends
+    /// them and hands them back to the queue. `0` = do not wait.
+    pub shutdown_grace_secs: u64,
     pub restart_count: u32,
     pub version: String,
 }
@@ -1393,7 +1396,18 @@ pub trait WorkerStore {
         restart_count: u32,
     ) -> Result<()>;
 
-    async fn reclaim_dead_workers_jobs(&self, dead_after_secs: u32) -> Result<u64>; // how many jobs requeued
+    /// Put the running runs of every worker not seen for `dead_after_secs` back in the
+    /// queue, and return how many. A requeued run keeps its attempt number and loses the
+    /// output captured so far for that attempt: it starts again from nothing, and output
+    /// chunks are keyed by run, attempt and sequence, so chunks left behind would shadow
+    /// the new ones.
+    async fn reclaim_dead_workers_jobs(&self, dead_after_secs: u32) -> Result<u64>;
+
+    /// Put the running runs of one worker back in the queue, and return how many. For a
+    /// worker that is stopping and could not let its runs finish: handing them back at
+    /// once lets another worker start them without waiting for the stopped worker to be
+    /// declared dead. Same effect on each run as [`Self::reclaim_dead_workers_jobs`].
+    async fn release_worker_runs(&self, worker_id: Uuid) -> Result<u64>;
 
     /// Resolve when the worker set changes (a worker registers or a dead worker is reclaimed),
     /// so a live workers view updates promptly. Best-effort, same notify-or-backstop contract

@@ -127,6 +127,7 @@ pub async fn run_http_api(
     store: Arc<dyn Store + Send + Sync>,
     secrets: Option<Arc<dyn SecretAdmin>>,
     cfg: &ApiConfig,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let jwt_keys = JwtKeys::from_secret(&cfg.jwt_secret);
     let state = AppState {
@@ -199,7 +200,10 @@ pub async fn run_http_api(
     let app = router.into_make_service_with_connect_info::<SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    // When `stop` resolves the server takes no new connections and returns once the open
+    // ones have ended. Event streams stay open for as long as their client does, so the
+    // caller should not wait for this without a limit of its own.
+    axum::serve(listener, app).with_graceful_shutdown(stop).await?;
 
     Ok(())
 }

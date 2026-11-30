@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **164 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **170 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -64,6 +64,12 @@ at claim time:
 ## Runs, outcomes, retry
 
 - Worker capacity (RAII counter), heartbeat + dead-worker reclaim on a dedicated task.
+- **Stopping a node** (Ctrl+C, SIGTERM as sent by `docker stop`, Ctrl+Break): it takes
+  no more runs, waits up to `worker.shutdown_grace_secs` (default 30, env
+  `ARBITER_WORKER_SHUTDOWN_GRACE_SECS`, `0` = no wait) for the ones in progress, then
+  stops what is left and puts it back in the queue for another worker to start again. A
+  second signal skips the wait. Exit code 0. Whatever stops the node has to allow the
+  grace period plus a few seconds (`stop_grace_period` in Compose).
 - **Per-job concurrency limit** (`max_concurrency`, at least 1): a job never has more runs
   in progress than its limit, across all workers. Further due runs, "run now" included,
   wait in the queue and start oldest first as runs finish; a waiting run does not keep
@@ -194,7 +200,7 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 164 backend conformance cases (both backends).
+- `arbiter-store-tests`: 170 backend conformance cases (both backends).
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
@@ -204,6 +210,8 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 - CI (Rust lint, tests and release build; a type-check and build of the web UI) +
   Dockerfile (ghcr). The image builds and carries the web interface, and has a health
   check against `/health`.
+  The node runs under `tini`, which passes stop signals on to it and collects the
+  processes a killed run leaves behind.
 
 ## Not yet (pointers)
 

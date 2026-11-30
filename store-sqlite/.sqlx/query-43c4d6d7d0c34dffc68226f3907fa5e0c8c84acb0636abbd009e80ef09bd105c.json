@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL WHERE state = 'running' AND worker_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "43c4d6d7d0c34dffc68226f3907fa5e0c8c84acb0636abbd009e80ef09bd105c"
+}

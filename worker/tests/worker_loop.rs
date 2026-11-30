@@ -25,7 +25,7 @@ use arbiter_core::{
     SharedDbConfig, Store, StoredKekShare, StoredKekVersion, StoredNodeKey, StoredSecret, Tenant,
     TenantStore, User, UserRole, WorkerConfig, WorkerRecord, WorkerStore,
 };
-use arbiter_worker::run_worker_loop;
+use arbiter_worker::{Shutdown, run_worker_loop};
 
 /// A clock pinned to tokio's (paused) virtual time: `now = base + virtual_elapsed`.
 struct VirtualClock {
@@ -110,6 +110,9 @@ impl WorkerStore for MockStore {
         Ok(())
     }
     async fn reclaim_dead_workers_jobs(&self, _dead_after_secs: u32) -> Result<u64> {
+        Ok(0)
+    }
+    async fn release_worker_runs(&self, _worker_id: Uuid) -> Result<u64> {
         Ok(0)
     }
     async fn am_i_leader(&self) -> Result<bool> {
@@ -432,6 +435,7 @@ fn worker_cfg() -> WorkerConfig {
         tick_interval_ms: 200,
         heartbeat_interval_ms: 2_000,
         dead_after_secs: 30,
+        shutdown_grace_secs: 30,
         restart_count: 0,
         version: "test".into(),
     }
@@ -447,7 +451,7 @@ fn spawn(store: Arc<MockStore>, clock: Arc<VirtualClock>) {
     let settings = RuntimeSettings::new(store.clone(), defaults());
     let dyn_clock: Arc<dyn Clock> = clock;
     tokio::spawn(async move {
-        run_worker_loop(store, worker_cfg(), None, settings, dyn_clock).await;
+        run_worker_loop(store, worker_cfg(), None, settings, dyn_clock, Shutdown::default()).await;
     });
 }
 

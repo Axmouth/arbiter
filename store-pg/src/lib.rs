@@ -1206,29 +1206,68 @@ impl WorkerStore for PgStore {
     }
 
     async fn reclaim_dead_workers_jobs(&self, dead_after_secs: u32) -> Result<u64> {
-        let res = sqlx::query!(
+        // One statement: the runs go back to the queue and lose the output of the
+        // attempt that was cut short together, or not at all.
+        let requeued = sqlx::query_scalar!(
             r#"
-            UPDATE job_runs
-            SET state = 'queued',
-                worker_id = NULL,
-                started_at = NULL
-            WHERE state = 'running'
-              AND worker_id IN (
-                SELECT id FROM workers
-                WHERE last_seen < now() - ($1::bigint || ' seconds')::interval
-              )
+            WITH requeued AS (
+                UPDATE job_runs
+                SET state = 'queued',
+                    worker_id = NULL,
+                    started_at = NULL
+                WHERE state = 'running'
+                  AND worker_id IN (
+                    SELECT id FROM workers
+                    WHERE last_seen < now() - ($1::bigint || ' seconds')::interval
+                  )
+                RETURNING id, attempt
+            ), cleared AS (
+                DELETE FROM run_log_chunks c
+                USING requeued r
+                WHERE c.run_id = r.id AND c.attempt = r.attempt
+            )
+            SELECT COUNT(*) AS "n!" FROM requeued
             "#,
             dead_after_secs as i64
         )
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
 
-        if res.rows_affected() > 0 {
+        if requeued > 0 {
             self.pg_notify_channel("arbiter_workers").await;
             // A reclaim requeues those runs, so wake run listeners too.
             self.pg_notify_channel("arbiter_runs").await;
         }
-        Ok(res.rows_affected() as u64)
+        Ok(requeued as u64)
+    }
+
+    async fn release_worker_runs(&self, worker_id: Uuid) -> Result<u64> {
+        let requeued = sqlx::query_scalar!(
+            r#"
+            WITH requeued AS (
+                UPDATE job_runs
+                SET state = 'queued',
+                    worker_id = NULL,
+                    started_at = NULL
+                WHERE state = 'running' AND worker_id = $1
+                RETURNING id, attempt
+            ), cleared AS (
+                DELETE FROM run_log_chunks c
+                USING requeued r
+                WHERE c.run_id = r.id AND c.attempt = r.attempt
+            )
+            SELECT COUNT(*) AS "n!" FROM requeued
+            "#,
+            worker_id
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if requeued > 0 {
+            // The runs are claimable again: wake the workers that will take them.
+            self.pg_notify_channel("arbiter_runs").await;
+        }
+        Ok(requeued as u64)
     }
 
     async fn am_i_leader(&self) -> Result<bool> {
