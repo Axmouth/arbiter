@@ -25,9 +25,9 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **152 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **164 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
-    `FOR UPDATE SKIP LOCKED` claim.
+    claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
     16-byte blob.
 - Compile-time `sqlx::query!` with committed `.sqlx` offline caches per crate.
@@ -64,6 +64,11 @@ at claim time:
 ## Runs, outcomes, retry
 
 - Worker capacity (RAII counter), heartbeat + dead-worker reclaim on a dedicated task.
+- **Per-job concurrency limit** (`max_concurrency`): a job never has more runs
+  in progress than its limit, across all workers. Further due runs, "run now" included,
+  wait in the queue and start oldest first as runs finish; a waiting run does not keep
+  other jobs' runs from being claimed. Read at claim time, so an edit applies to runs
+  already waiting.
 - **Plan-to-next-due** claim loop: sleeps until the earliest claimable run capped by a
   configurable worker backstop (default 300s, jittered), wakes on a run-change notification.
 - Structured outcomes: `stdout`/`stderr` text streams, typed `result` + `result_media_type`,
@@ -189,7 +194,7 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 152 backend conformance cases (both backends).
+- `arbiter-store-tests`: 164 backend conformance cases (both backends).
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio

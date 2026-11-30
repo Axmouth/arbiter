@@ -100,6 +100,8 @@ pub struct JobSpec {
     pub schedule_cron: Option<String>, // cron syntax, TODO: use a proper type instead of unsafe String
     pub enabled: bool,
     pub runner_cfg: RunnerConfig,
+    /// How many runs of the job may be in progress at once. Enforced when runs are
+    /// claimed (see `RunStore::claim_job_runs`); further due runs wait in the queue.
     pub max_concurrency: u32,
     pub misfire_policy: MisfirePolicy,
     /// Retry config. `max_attempts = 1` means no retry. A `retryable` run is requeued
@@ -1325,6 +1327,14 @@ pub trait JobStore {
 
 #[async_trait]
 pub trait RunStore {
+    /// Move up to `limit` due runs from queued to running under `worker_id`, oldest first,
+    /// and return them with the configuration snapshot they execute from.
+    ///
+    /// A job never has more runs in the running state than its `max_concurrency`. A due
+    /// run over that limit stays queued and is not counted against `limit`, so a job with
+    /// a backlog does not keep other jobs' runs from being claimed. The limit holds across
+    /// workers that claim at the same moment. A run counts from its claim until it is
+    /// finalized, put off for a retry, or taken back from a worker that stopped reporting.
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>>;
 
     /// Finalize a run to a terminal state (succeeded/failed/cancelled), recording the

@@ -152,6 +152,42 @@ pub fn cases() -> Vec<Case> {
             run: |s| Box::pin(claim_each_once(s)),
         },
         Case {
+            group: "claim",
+            name: "job_limit_holds_back_extra_runs",
+            needs: &[],
+            run: |s| Box::pin(claim_job_limit_holds_back_extra_runs(s)),
+        },
+        Case {
+            group: "claim",
+            name: "job_limit_above_one",
+            needs: &[],
+            run: |s| Box::pin(claim_job_limit_above_one(s)),
+        },
+        Case {
+            group: "claim",
+            name: "full_job_does_not_hold_up_others",
+            needs: &[],
+            run: |s| Box::pin(claim_full_job_does_not_hold_up_others(s)),
+        },
+        Case {
+            group: "claim",
+            name: "job_limit_slot_returns_on_retry_and_reclaim",
+            needs: &[],
+            run: |s| Box::pin(claim_job_limit_slot_returns(s)),
+        },
+        Case {
+            group: "claim",
+            name: "raised_job_limit_applies_to_waiting_runs",
+            needs: &[],
+            run: |s| Box::pin(claim_raised_job_limit(s)),
+        },
+        Case {
+            group: "claim",
+            name: "job_limit_holds_under_racing_workers",
+            needs: &[Capability::MultiWorker],
+            run: |s| Box::pin(claim_job_limit_under_race(s)),
+        },
+        Case {
             group: "state",
             name: "transition_to_succeeded",
             needs: &[],
@@ -601,6 +637,72 @@ fn shell() -> RunnerConfig {
     }
 }
 
+/// The concurrency limit of [`seed_job`].
+const SEED_JOB_CONCURRENCY: u32 = 1000;
+
+/// An enabled job that allows `max` of its runs in progress at once, with `runs` due runs
+/// one second apart. Returns the job and the run times, oldest first. Times are whole
+/// seconds so that they compare equal after a round trip through either backend.
+async fn seed_limited_job(
+    store: &StoreRef,
+    name: &str,
+    max: u32,
+    runs: usize,
+    oldest_secs_ago: i64,
+) -> (Uuid, Vec<DateTime<Utc>>) {
+    let job = store
+        .create_job(
+            DEFAULT_TENANT_ID,
+            name,
+            Some("* * * * *".to_string()),
+            shell(),
+            max,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    store.enable_job(job.id).await.expect("enable_job");
+    let first = DateTime::from_timestamp(Utc::now().timestamp() - oldest_secs_ago, 0)
+        .expect("timestamp in range");
+    let mut times = Vec::with_capacity(runs);
+    for i in 0..runs {
+        let ts = first + Duration::seconds(i as i64);
+        assert!(ts < Utc::now(), "seeded runs must be due");
+        store
+            .insert_job_run_if_missing(job.id, ts)
+            .await
+            .expect("insert run");
+        times.push(ts);
+    }
+    (job.id, times)
+}
+
+async fn finish(store: &StoreRef, run: Uuid) {
+    store
+        .finalize_run(
+            run,
+            JobRunState::Succeeded,
+            RunOutcome {
+                status: Some(ResultStatus::Success),
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("finalize_run");
+}
+
+async fn running_count(store: &StoreRef, job: Uuid) -> usize {
+    store
+        .list_recent_runs(None, None, None, Some(job), None, None)
+        .await
+        .expect("list_recent_runs")
+        .iter()
+        .filter(|r| matches!(r.state, JobRunState::Running))
+        .count()
+}
+
 /// Create a job and (optionally) enable it. Materialization requires an enabled
 /// job, so cases that insert runs seed with `enabled = true`.
 async fn seed_job(store: &StoreRef, cron: Option<&str>, enabled: bool) -> Uuid {
@@ -609,7 +711,9 @@ async fn seed_job(store: &StoreRef, cron: Option<&str>, enabled: bool) -> Uuid {
             "seed-job",
             cron.map(|c| c.to_string()),
             shell(),
-            1,
+            // High enough that the limit never decides a case that is about something
+            // else. The `job_limit_*` cases set their own.
+            SEED_JOB_CONCURRENCY,
             MisfirePolicy::RunImmediately,
             RetryConfig::default(),
         )
@@ -885,6 +989,205 @@ async fn claim_each_once(store: StoreRef) {
         n,
         "every due run should be claimed exactly once"
     );
+}
+
+// A job set to one run at a time: of three due runs only the oldest starts, the others
+// wait, and each finished run lets the next oldest start.
+async fn claim_job_limit_holds_back_extra_runs(store: StoreRef) {
+    let (job, times) = seed_limited_job(&store, "one-at-a-time", 1, 3, 100).await;
+    let worker = seed_worker(&store).await;
+
+    let first = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(first.len(), 1, "one run starts, two wait");
+    assert_eq!(first[0].scheduled_for, times[0], "the oldest run goes first");
+
+    let none = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert!(none.is_empty(), "nothing more while that run is in progress");
+    // A second worker is held to the same limit.
+    let other_worker = seed_worker(&store).await;
+    let none = store.claim_job_runs(other_worker, 10).await.expect("claim");
+    assert!(none.is_empty(), "the limit is the job's, not the worker's");
+
+    finish(&store, first[0].id).await;
+    let second = store.claim_job_runs(other_worker, 10).await.expect("claim");
+    assert_eq!(second.len(), 1, "a finished run frees the slot for one more");
+    assert_eq!(second[0].scheduled_for, times[1], "waiting runs keep their order");
+    assert_eq!(running_count(&store, job).await, 1);
+}
+
+// A limit above one admits that many and no more, counting runs already in progress.
+async fn claim_job_limit_above_one(store: StoreRef) {
+    let (job, times) = seed_limited_job(&store, "two-at-a-time", 2, 5, 100).await;
+    let worker = seed_worker(&store).await;
+
+    let first = store.claim_job_runs(worker, 10).await.expect("claim");
+    let mut got: Vec<_> = first.iter().map(|r| r.scheduled_for).collect();
+    got.sort();
+    assert_eq!(got, times[..2], "the two oldest runs start");
+
+    finish(&store, first[0].id).await;
+    let next = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(next.len(), 1, "one slot was free, so one more starts");
+    assert_eq!(next[0].scheduled_for, times[2]);
+    assert_eq!(running_count(&store, job).await, 2);
+}
+
+// Runs that wait for their own job's limit must not use up the caller's claim limit:
+// another job's run that is due later still starts.
+async fn claim_full_job_does_not_hold_up_others(store: StoreRef) {
+    let (busy, busy_times) = seed_limited_job(&store, "backlog", 1, 4, 100).await;
+    let (other, other_times) = seed_limited_job(&store, "newer", 1, 1, 10).await;
+    let worker = seed_worker(&store).await;
+
+    // A claim limit of two, with four older runs of the first job ahead of the other job.
+    let claimed = store.claim_job_runs(worker, 2).await.expect("claim");
+    assert_eq!(claimed.len(), 2, "one run of each job");
+    let of = |job: Uuid| claimed.iter().find(|r| r.job_id == job).map(|r| r.scheduled_for);
+    assert_eq!(of(busy), Some(busy_times[0]));
+    assert_eq!(of(other), Some(other_times[0]));
+
+    // With the first job full, a later run of a third job is still the next one taken.
+    let (third, third_times) = seed_limited_job(&store, "third", 1, 1, 5).await;
+    let claimed = store.claim_job_runs(worker, 1).await.expect("claim");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].job_id, third);
+    assert_eq!(claimed[0].scheduled_for, third_times[0]);
+}
+
+// A run that leaves the running state without finishing gives its slot back: one put off
+// for a retry, and one taken back from a worker that stopped reporting.
+async fn claim_job_limit_slot_returns(store: StoreRef) {
+    let (job, times) = seed_limited_job(&store, "slot-returns", 1, 2, 100).await;
+    let worker = seed_worker(&store).await;
+
+    let first = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(first.len(), 1);
+    store
+        .reschedule_for_retry(
+            first[0].id,
+            2,
+            Utc::now() + Duration::seconds(3600),
+            RunOutcome {
+                status: Some(ResultStatus::Retryable),
+                error: Some("transient".into()),
+                error_media_type: Some("text/plain".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("reschedule_for_retry");
+    let second = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(second.len(), 1, "a run waiting for its retry does not hold the slot");
+    assert_eq!(second[0].scheduled_for, times[1]);
+
+    // The worker stops reporting. Its run goes back to the queue and may start elsewhere.
+    set_last_seen(&store, worker, Utc::now() - Duration::seconds(3600)).await;
+    let requeued = store.reclaim_dead_workers_jobs(60).await.expect("reclaim");
+    assert_eq!(requeued, 1);
+    assert_eq!(running_count(&store, job).await, 0);
+    let other_worker = seed_worker(&store).await;
+    let third = store.claim_job_runs(other_worker, 10).await.expect("claim");
+    assert_eq!(third.len(), 1, "the reclaimed run starts again, alone");
+    assert_eq!(third[0].id, second[0].id);
+}
+
+// The limit is read at claim time, so raising it lets waiting runs start at once.
+async fn claim_raised_job_limit(store: StoreRef) {
+    let (job, _) = seed_limited_job(&store, "raised", 1, 4, 100).await;
+    let worker = seed_worker(&store).await;
+    assert_eq!(store.claim_job_runs(worker, 10).await.expect("claim").len(), 1);
+
+    store
+        .update_job(job, None, None, None, Some(3), None, None)
+        .await
+        .expect("update_job");
+    let more = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(more.len(), 2, "two more fit under a limit of three");
+    assert_eq!(running_count(&store, job).await, 3);
+
+    // Lowering it stops nothing that is in progress, and admits nothing until enough
+    // runs have finished.
+    store
+        .update_job(job, None, None, None, Some(1), None, None)
+        .await
+        .expect("update_job");
+    finish(&store, more[0].id).await;
+    assert!(store.claim_job_runs(worker, 10).await.expect("claim").is_empty());
+    assert_eq!(running_count(&store, job).await, 2);
+}
+
+// Many workers claim at the same moment, while older runs of the same jobs keep arriving
+// (as a misfire backfill or a retry coming due would add them). Two claims that read the
+// queue at different moments then see different oldest runs for a job, which is the case
+// a check of the run's state alone does not cover: each would start its own run under a
+// count of zero. Several jobs at once keep each claim open long enough for that to happen
+// in practice. However the claims interleave, no job has more runs in progress than its
+// limit.
+async fn claim_job_limit_under_race(store: StoreRef) {
+    let mut jobs = Vec::new();
+    for i in 0..12 {
+        let (job, times) = seed_limited_job(&store, &format!("raced-{i}"), 1, 2, 100).await;
+        jobs.push((job, times[0]));
+    }
+    let mut workers = Vec::new();
+    for _ in 0..8 {
+        workers.push(seed_worker(&store).await);
+    }
+
+    for round in 0..4 {
+        let mut handles = Vec::new();
+        for (i, wid) in workers.iter().copied().enumerate() {
+            let s = store.clone();
+            handles.push(tokio::spawn(async move {
+                // Staggered starts: workers in step all read the same queue and pick the
+                // same runs, which hides the case this is after.
+                tokio::time::sleep(std::time::Duration::from_millis(2 * i as u64)).await;
+                let mut mine = Vec::new();
+                for _ in 0..5 {
+                    mine.extend(s.claim_job_runs(wid, 30).await.expect("claim_job_runs"));
+                    tokio::task::yield_now().await;
+                }
+                mine
+            }));
+        }
+        // One run per job per pass, each older than everything that job has queued.
+        let arrivals = {
+            let s = store.clone();
+            let jobs = jobs.clone();
+            tokio::spawn(async move {
+                for pass in 1..=2 {
+                    for (job, oldest) in &jobs {
+                        let ts = *oldest - Duration::seconds(round * 2 + pass);
+                        s.insert_job_run_if_missing(*job, ts).await.expect("insert run");
+                    }
+                }
+            })
+        };
+
+        let mut claimed = Vec::new();
+        for h in handles {
+            claimed.extend(h.await.expect("join"));
+        }
+        arrivals.await.expect("join");
+        // Nothing finished during the round, so the runs in progress now are every run
+        // started in it: a count above the limit means the limit was passed at some point.
+        for (job, _) in &jobs {
+            assert!(
+                running_count(&store, *job).await <= 1,
+                "round {round}: a job set to one run at a time has more in progress"
+            );
+        }
+        // Workers that find a job taken by another claim skip it, so a round may leave
+        // some jobs idle. One uncontended claim starts the rest.
+        claimed.extend(store.claim_job_runs(workers[0], 30).await.expect("claim"));
+        for (job, _) in &jobs {
+            assert_eq!(running_count(&store, *job).await, 1, "round {round}");
+        }
+        assert_eq!(claimed.len(), jobs.len(), "round {round}: one run started per job");
+        for run in claimed {
+            finish(&store, run.id).await;
+        }
+    }
 }
 
 async fn state_transition(store: StoreRef) {

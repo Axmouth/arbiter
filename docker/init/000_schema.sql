@@ -307,6 +307,14 @@ CREATE INDEX job_runs_queued_sched_idx
     WHERE state = 'queued';
 
 
+-- Serves the count behind the per-job concurrency limit, taken on every claim:
+--   SELECT COUNT(*) FROM job_runs WHERE job_id = $1 AND state = 'running'
+-- Partial, so it holds only the runs in progress and not a job's whole history.
+CREATE INDEX job_runs_running_job_idx
+    ON job_runs(job_id)
+    WHERE state = 'running';
+
+
 -- Speeds up listing recent runs:
 --   SELECT ... FROM job_runs
 --   ORDER BY scheduled_for DESC
