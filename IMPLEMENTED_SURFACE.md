@@ -64,7 +64,7 @@ at claim time:
 ## Runs, outcomes, retry
 
 - Worker capacity (RAII counter), heartbeat + dead-worker reclaim on a dedicated task.
-- **Per-job concurrency limit** (`max_concurrency`): a job never has more runs
+- **Per-job concurrency limit** (`max_concurrency`, at least 1): a job never has more runs
   in progress than its limit, across all workers. Further due runs, "run now" included,
   wait in the queue and start oldest first as runs finish; a waiting run does not keep
   other jobs' runs from being claimed. Read at claim time, so an edit applies to runs

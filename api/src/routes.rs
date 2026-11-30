@@ -45,6 +45,16 @@ async fn job_scope_error(
     }
 }
 
+/// The limit counts runs in progress, and runs are claimed only while the count is below
+/// it, so a job limited to zero would never run. Refused instead of stored.
+fn concurrency_below_one<T: serde::Serialize>() -> ApiResponse<T> {
+    ApiResponse::error(
+        StatusCode::BAD_REQUEST,
+        "invalid_concurrency",
+        "Max concurrency must be at least 1",
+    )
+}
+
 #[utoipa::path(
     post,
     path = "/jobs",
@@ -68,6 +78,9 @@ pub async fn create_job(
             "invalid_cron",
             format!("{}", e),
         ));
+    }
+    if req.max_concurrency == Some(0) {
+        return Ok(concurrency_below_one());
     }
 
     let job = match state
@@ -316,6 +329,9 @@ pub async fn update_job(
             "invalid_cron",
             format!("{}", e),
         ));
+    }
+    if req.max_concurrency == Some(0) {
+        return Ok(concurrency_below_one());
     }
 
     if let Some(env) = req.env

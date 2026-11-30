@@ -36,7 +36,7 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
   (conformance `claim::job_limit_*`, `claim::full_job_does_not_hold_up_others`,
   `claim::raised_job_limit_*`). store-pg locks the job row for the length of a claim, so
   that workers claiming at once cannot each start a run under the same count; store-sqlite
-  claims in one statement. A slot is held from claim
+  claims in one statement. The API refuses a limit below 1. A slot is held from claim
   until the run is finalized, put off for a retry, or reclaimed, so a dead worker's runs
   hold theirs until the reaper takes them back. Left open:
   - `[PLANNED]` Say so where a run waits: an overdue queued run of a job at its limit
