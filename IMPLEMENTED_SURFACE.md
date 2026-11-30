@@ -210,6 +210,8 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 - CI (Rust lint, tests and release build; a type-check and build of the web UI) +
   Dockerfile (ghcr). The image builds and carries the web interface, and has a health
   check against `/health`.
+  The node runs under `tini`, which passes stop signals on to it and collects the
+  processes a killed run leaves behind.
 
 ## Not yet (pointers)
 

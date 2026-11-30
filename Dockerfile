@@ -28,7 +28,7 @@ LABEL org.opencontainers.image.title="Arbiter" \
       org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/*
 
 # The api role serves the interface from ui_dist in the working directory.
@@ -49,4 +49,13 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3     CMD [
 # One binary, one image. A container picks its roles via env, e.g.
 # ARBITER_ROLES_API=false ARBITER_ROLES_SCHEDULER=false (a worker-only node),
 # or leave them unset for an all-in-one node (all roles on).
+#
+# tini runs as the container's first process and starts the node under it. A job's
+# command can leave processes behind that outlive it: when a run is killed (its timeout,
+# or the node stopping) the command's own children die with it but are orphaned first,
+# and orphans are handed to the first process, which has to collect them. The node does
+# not, so without tini each one stays in the process table until the container ends.
+# tini also passes the stop signal on to the node, which then waits for its runs (see
+# worker.shutdown_grace_secs).
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["arbiter-node"]

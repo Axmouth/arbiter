@@ -69,8 +69,8 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
 - `[DONE]` Timeouts for every runner (`timeout_sec`), the shell runner included. A timed-out
   subprocess is killed together with everything it started (its process group on Unix,
   `taskkill /T` on Windows), since killing only `sh -c "a; b"` leaves `a` running with the
-  output pipes open. The timeout is reported as the run's error. The Unix kill path is
-  covered by CI only; it has not been run on a developer machine.
+  output pipes open. The timeout is reported as the run's error. Both kill paths have
+  been run: Windows on a developer machine, Unix in the Linux image.
 - `[PLANNED]` Reaper placement. Run the reaper only on the leader/reaper node, not every
   worker (`worker/src/lib.rs:40`). (Retention pruning is already leader-gated; fold the
   reaper into the same pattern.)
