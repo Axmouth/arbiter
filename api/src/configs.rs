@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use arbiter_core::SharedDbConfig;
+use arbiter_core::{ArbiterError, SharedDbConfig};
 use uuid::Uuid;
 
 use crate::auth::jwt::{AuthClaims, WriterRequired};
@@ -11,6 +11,16 @@ use crate::state::AppState;
 
 /// Returns an error response if the config is outside the caller's scope (or missing), so
 /// a tenant caller cannot read or mutate another tenant's config.
+/// The answer when the tenant already has a live connection to the same host, port, user
+/// and database. The stores report it as a conflict.
+fn target_taken<T: serde::Serialize>() -> ApiResponse<T> {
+    ApiResponse::error(
+        StatusCode::CONFLICT,
+        "conflict",
+        "A connection to this database with this user already exists",
+    )
+}
+
 async fn config_scope_error(
     state: &AppState,
     id: Uuid,
@@ -52,6 +62,7 @@ pub async fn create_db_config(
         .await
     {
         Ok(cfg) => Ok(ApiResponse::ok(cfg, StatusCode::CREATED)),
+        Err(ArbiterError::Conflict(_)) => Ok(target_taken()),
         Err(e) => Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "db_error",
@@ -144,6 +155,7 @@ pub async fn update_db_config(
         .await
     {
         Ok(cfg) => Ok(ApiResponse::ok(cfg, StatusCode::OK)),
+        Err(ArbiterError::Conflict(_)) => Ok(target_taken()),
         Err(e) => Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "db_error",

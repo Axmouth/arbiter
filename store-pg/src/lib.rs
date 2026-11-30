@@ -139,6 +139,7 @@ impl PgStore {
 
                 s.command        AS "shell_command?",
                 s.working_dir    AS "shell_working_dir?",
+                s.timeout_sec    AS "shell_timeout_sec?",
 
                 h.method         AS "http_method?",
                 h.url            AS "http_url?",
@@ -193,6 +194,7 @@ impl PgStore {
                 RunnerConfig::Shell {
                     command,
                     working_dir: r.shell_working_dir,
+                    timeout_sec: r.shell_timeout_sec.map(|x| x as u32),
                 }
             }
             "http" => {
@@ -307,6 +309,7 @@ impl PgStore {
                 -- shell
                 s.command        AS "shell_command?",
                 s.working_dir    AS "shell_working_dir?",
+                s.timeout_sec    AS "shell_timeout_sec?",
 
                 -- http
                 h.method         AS "http_method?",
@@ -392,6 +395,7 @@ impl PgStore {
                     meta: ExecutableConfigSnapshotMeta::Shell {
                         command,
                         working_dir: rec.shell_working_dir,
+                        timeout_sec: rec.shell_timeout_sec.map(|x| x as u32),
                         env,
                     },
                 })
@@ -592,6 +596,7 @@ impl JobStore for PgStore {
 
                 s.command        AS shell_command,
                 s.working_dir    AS shell_working_dir,
+                s.timeout_sec    AS shell_timeout_sec,
 
                 h.method         AS http_method,
                 h.url            AS http_url,
@@ -640,6 +645,7 @@ impl JobStore for PgStore {
                         RunnerConfig::Shell {
                             command,
                             working_dir: r.shell_working_dir,
+                            timeout_sec: r.shell_timeout_sec.map(|x| x as u32),
                         }
                     }
                     "http" => {
@@ -1251,15 +1257,17 @@ impl ApiStore for PgStore {
             RunnerConfig::Shell {
                 command,
                 working_dir,
+                timeout_sec,
             } => {
                 sqlx::query!(
                     r#"
-                INSERT INTO job_runner_shell (job_id, command, working_dir)
-                VALUES ($1, $2, $3)
+                INSERT INTO job_runner_shell (job_id, command, working_dir, timeout_sec)
+                VALUES ($1, $2, $3, $4)
                 "#,
                     new_id,
                     command,
-                    working_dir.as_deref()
+                    working_dir.as_deref(),
+                    timeout_sec.map(|x| x as i32)
                 )
                 .execute(&mut *tx)
                 .await?;
@@ -1739,13 +1747,15 @@ impl ApiStore for PgStore {
                 RunnerConfig::Shell {
                     command,
                     working_dir,
+                    timeout_sec,
                 } => {
                     sqlx::query!(
-                        r#"INSERT INTO job_runner_shell(job_id,command,working_dir)
-                       VALUES ($1,$2,$3)"#,
+                        r#"INSERT INTO job_runner_shell(job_id,command,working_dir,timeout_sec)
+                       VALUES ($1,$2,$3,$4)"#,
                         job_id,
                         command,
-                        working_dir
+                        working_dir,
+                        timeout_sec.map(|x| x as i32)
                     )
                     .execute(&mut *tx)
                     .await?;

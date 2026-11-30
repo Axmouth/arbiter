@@ -118,6 +118,8 @@ pub enum RunnerConfig {
     Shell {
         command: String,
         working_dir: Option<String>,
+        /// Seconds the command may run before it is killed. `None` or 0 = no limit.
+        timeout_sec: Option<u32>,
     },
     #[serde(rename_all = "camelCase")]
     Http {
@@ -238,6 +240,9 @@ pub enum ExecutableConfigSnapshotMeta {
     Shell {
         command: String,
         working_dir: Option<String>,
+        /// Absent in snapshots taken before the shell runner had a timeout.
+        #[serde(default)]
+        timeout_sec: Option<u32>,
         env: HashMap<String, String>,
     },
     #[serde(rename_all = "camelCase")]

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                j.id,\n                j.name,\n                j.schedule_cron,\n                j.enabled,\n                j.runner_type,\n                j.max_concurrency,\n                j.misfire_policy,\n                j.max_attempts,\n                j.backoff_strategy,\n                j.backoff_base_secs,\n                j.backoff_cap_secs,\n\n                s.command        AS shell_command,\n                s.working_dir    AS shell_working_dir,\n\n                h.method         AS http_method,\n                h.url            AS http_url,\n                h.headers        AS http_headers,\n                h.body           AS http_body,\n                h.timeout_sec    AS http_timeout_sec,\n\n                pg.config_id     AS pg_config_id,\n                pg.query         AS pg_query,\n                pg.timeout_sec   AS pg_timeout_sec,\n\n                my.config_id     AS my_config_id,\n                my.query         AS my_query,\n                my.timeout_sec   AS my_timeout_sec,\n\n                py.module        AS py_module,\n                py.class_name    AS py_class_name,\n                py.timeout_sec   AS py_timeout_sec,\n\n                nd.module        AS node_module,\n                nd.function_name AS node_function_name,\n                nd.timeout_sec   AS node_timeout_sec\n\n            FROM jobs j\n            LEFT JOIN job_runner_shell  s   ON s.job_id  = j.id\n            LEFT JOIN job_runner_http   h   ON h.job_id  = j.id\n            LEFT JOIN job_runner_pgsql  pg  ON pg.job_id = j.id\n            LEFT JOIN job_runner_mysql  my  ON my.job_id = j.id\n            LEFT JOIN job_runner_python py  ON py.job_id = j.id\n            LEFT JOIN job_runner_node   nd  ON nd.job_id = j.id\n            WHERE j.enabled = TRUE\n              AND j.schedule_cron IS NOT NULL\n              AND j.deleted_at IS NULL\n            ",
+  "query": "\n            SELECT\n                j.id,\n                j.name,\n                j.schedule_cron,\n                j.enabled,\n                j.runner_type,\n                j.max_concurrency,\n                j.misfire_policy,\n                j.max_attempts,\n                j.backoff_strategy,\n                j.backoff_base_secs,\n                j.backoff_cap_secs,\n\n                s.command        AS shell_command,\n                s.working_dir    AS shell_working_dir,\n                s.timeout_sec    AS shell_timeout_sec,\n\n                h.method         AS http_method,\n                h.url            AS http_url,\n                h.headers        AS http_headers,\n                h.body           AS http_body,\n                h.timeout_sec    AS http_timeout_sec,\n\n                pg.config_id     AS pg_config_id,\n                pg.query         AS pg_query,\n                pg.timeout_sec   AS pg_timeout_sec,\n\n                my.config_id     AS my_config_id,\n                my.query         AS my_query,\n                my.timeout_sec   AS my_timeout_sec,\n\n                py.module        AS py_module,\n                py.class_name    AS py_class_name,\n                py.timeout_sec   AS py_timeout_sec,\n\n                nd.module        AS node_module,\n                nd.function_name AS node_function_name,\n                nd.timeout_sec   AS node_timeout_sec\n\n            FROM jobs j\n            LEFT JOIN job_runner_shell  s   ON s.job_id  = j.id\n            LEFT JOIN job_runner_http   h   ON h.job_id  = j.id\n            LEFT JOIN job_runner_pgsql  pg  ON pg.job_id = j.id\n            LEFT JOIN job_runner_mysql  my  ON my.job_id = j.id\n            LEFT JOIN job_runner_python py  ON py.job_id = j.id\n            LEFT JOIN job_runner_node   nd  ON nd.job_id = j.id\n            WHERE j.enabled = TRUE\n              AND j.schedule_cron IS NOT NULL\n              AND j.deleted_at IS NULL\n            ",
   "describe": {
     "columns": [
       {
@@ -70,86 +70,91 @@
       },
       {
         "ordinal": 13,
+        "name": "shell_timeout_sec",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
         "name": "http_method",
         "type_info": "Text"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "http_url",
         "type_info": "Text"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "http_headers",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "http_body",
         "type_info": "Text"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "http_timeout_sec",
         "type_info": "Int4"
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "pg_config_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "pg_query",
         "type_info": "Text"
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "pg_timeout_sec",
         "type_info": "Int4"
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "my_config_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "my_query",
         "type_info": "Text"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "my_timeout_sec",
         "type_info": "Int4"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "py_module",
         "type_info": "Text"
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "py_class_name",
         "type_info": "Text"
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "py_timeout_sec",
         "type_info": "Int4"
       },
       {
-        "ordinal": 27,
+        "ordinal": 28,
         "name": "node_module",
         "type_info": "Text"
       },
       {
-        "ordinal": 28,
+        "ordinal": 29,
         "name": "node_function_name",
         "type_info": "Text"
       },
       {
-        "ordinal": 29,
+        "ordinal": 30,
         "name": "node_timeout_sec",
         "type_info": "Int4"
       }
@@ -187,8 +192,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "6a811abd6a64181822db10f87925f5d9945e07e04868d7cf3cd72a19fcdf86e0"
+  "hash": "1a55cfa752d6ab17203979144e41eee6e576b72d7098751d168860f3c84a3dfa"
 }

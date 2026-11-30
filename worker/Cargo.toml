@@ -23,6 +23,10 @@ uuid = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "mysql"] }
 
+# killpg, to stop a timed-out command together with the processes it started.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 arbiter-store-sqlite = { path = "../store-sqlite" }
 arbiter-secrets = { path = "../secrets" }

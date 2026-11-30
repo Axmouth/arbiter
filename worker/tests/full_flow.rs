@@ -82,6 +82,7 @@ async fn shell_runner_full_flow() {
             RunnerConfig::Shell {
                 command: "echo hello-from-shell".to_string(),
                 working_dir: None,
+                timeout_sec: None,
             },
             1,
             MisfirePolicy::RunImmediately,
@@ -119,6 +120,62 @@ async fn shell_runner_full_flow() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_runner_timeout_stops_the_whole_command() {
+    // The command starts a long-lived child and would print "late" after it. The shell is
+    // not the process doing the waiting, so killing the shell alone would leave the child
+    // running with the output pipes open, and the run would not finish until it did.
+    let store = fresh_store().await;
+    let cfg = worker_cfg();
+    store
+        .insert_worker(cfg.worker_id, "test", "test", "test", 0)
+        .await
+        .expect("insert_worker");
+
+    #[cfg(windows)]
+    let command = "ping -n 40 127.0.0.1 & echo late";
+    #[cfg(not(windows))]
+    let command = "sleep 40; echo late";
+
+    let job = store
+        .create_job(
+            DEFAULT_TENANT_ID,
+            "slow-job",
+            None,
+            RunnerConfig::Shell {
+                command: command.to_string(),
+                working_dir: None,
+                timeout_sec: Some(1),
+            },
+            1,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    store.enable_job(job.id).await.expect("enable_job");
+    store
+        .insert_job_run_if_missing(job.id, Utc::now() - Duration::seconds(5))
+        .await
+        .expect("materialize run");
+
+    let started = std::time::Instant::now();
+    let running = Arc::new(AtomicU32::new(0));
+    worker_tick(store.clone(), &cfg, &running, &None, 0)
+        .await
+        .expect("worker_tick");
+    let run = await_terminal(&store, job.id).await;
+    let took = started.elapsed();
+
+    assert!(matches!(run.state, JobRunState::Failed), "a timed-out run fails");
+    assert!(
+        took < std::time::Duration::from_secs(15),
+        "the run ended at its 1s timeout, not when the 40s child would have: {took:?}"
+    );
+    let error = run.error.clone().unwrap_or_default();
+    assert!(error.contains("timeout"), "the error names the timeout: {error:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_runner_retries_on_tempfail() {
     // exit 75 (EX_TEMPFAIL) is retryable; with max_attempts=2 and zero backoff the
     // run is requeued once and then fails, ending at attempt 2.
@@ -136,6 +193,7 @@ async fn shell_runner_retries_on_tempfail() {
             RunnerConfig::Shell {
                 command: "exit 75".to_string(),
                 working_dir: None,
+                timeout_sec: None,
             },
             1,
             MisfirePolicy::RunImmediately,

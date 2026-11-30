@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS job_runner_shell (
     job_id TEXT PRIMARY KEY,
     command TEXT NOT NULL,
-    working_dir TEXT
+    working_dir TEXT,
+    timeout_sec INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS job_runner_http (
@@ -183,8 +184,7 @@ CREATE TABLE IF NOT EXISTS pgsql_configs (
     password_secret TEXT NOT NULL,
     database TEXT NOT NULL,
     tenant_id BLOB NOT NULL DEFAULT x'00000000000000000000000000000001',
-    deleted_at TEXT DEFAULT NULL,
-    UNIQUE (host, port, username, database)
+    deleted_at TEXT DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mysql_configs (
@@ -196,6 +196,14 @@ CREATE TABLE IF NOT EXISTS mysql_configs (
     password_secret TEXT NOT NULL,
     database TEXT NOT NULL,
     tenant_id BLOB NOT NULL DEFAULT x'00000000000000000000000000000001',
-    deleted_at TEXT DEFAULT NULL,
-    UNIQUE (host, port, username, database)
+    deleted_at TEXT DEFAULT NULL
 );
+
+-- A tenant may hold one live connection per target (host, port, user, database). Partial
+-- indexes: deleted connections do not count, and tenants do not block one another.
+CREATE UNIQUE INDEX IF NOT EXISTS pgsql_configs_target_per_tenant
+    ON pgsql_configs (tenant_id, host, port, username, database)
+    WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS mysql_configs_target_per_tenant
+    ON mysql_configs (tenant_id, host, port, username, database)
+    WHERE deleted_at IS NULL;

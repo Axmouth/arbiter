@@ -53,8 +53,11 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
   changes needed.
 - `[DONE]` Retries. Per-job retry policy (`max_attempts` + fixed/exponential/fibonacci
   backoff with mandatory jitter); `retryable` outcomes requeue with backoff (§3a).
-- `[DONE]` Timeouts for http/python/node/pgsql/mysql (`timeout_sec`). `[PLANNED]` shell
-  runner has no timeout yet (build it on the same `run_with_timeout` shape).
+- `[DONE]` Timeouts for every runner (`timeout_sec`), the shell runner included. A timed-out
+  subprocess is killed together with everything it started (its process group on Unix,
+  `taskkill /T` on Windows), since killing only `sh -c "a; b"` leaves `a` running with the
+  output pipes open. The timeout is reported as the run's error. The Unix kill path is
+  covered by CI only; it has not been run on a developer machine.
 - `[PLANNED]` Reaper placement. Run the reaper only on the leader/reaper node, not every
   worker (`worker/src/lib.rs:40`). (Retention pruning is already leader-gated; fold the
   reaper into the same pattern.)
@@ -182,8 +185,8 @@ can return as an opt-out fallback if needed.
 Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than arbiter's
 (single binary, real DB); the gap is features/UX. Close the high-value 20%.
 
-- `[PLANNED]` Real-time log capture + streaming — the biggest day-to-day UX gap. Live
-  tail of a running job's output (storage TODO; streaming via SSE/WebSocket).
+- `[DONE]` Real-time log capture + streaming: output is stored as append-only chunks while
+  a run executes and the run page follows it over the per-run event stream (see section 8).
 - `[PLANNED]` Failure notifications — webhook first, email later.
 - `[IDEA]` Job/event chaining — run B on success/failure of A (high value; defer if
   forced).
@@ -387,7 +390,7 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   `[DONE]` the React app is removed. The Svelte app took over its folder, `web-ui`, and
   ts-rs exports into `web-ui/src/backend-types`;
   `[PLANNED]` a designed narrow-screen layout.
-- `[PLANNED]` Live log streaming view + run detail.
+- `[DONE]` Live log streaming view + run detail (the run page).
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
 - `[PLANNED]` Import/export of job definitions.
 - `[PLANNED]` Surface prearm/armed status and misfire/retry config once those land.
@@ -438,16 +441,23 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 
 ## 10. CI / Docker follow-ups
 
-- `[PLANNED]` Add a `/health` endpoint and a Dockerfile `HEALTHCHECK` (omitted until the
-  route exists). (Note: an API `/health` route already exists; wire the Docker
-  healthcheck to it.)
+- `[DONE]` Dockerfile `HEALTHCHECK` against `/health`. It passes for a node started with
+  `ARBITER_ROLES_API=false`. A node whose api role is turned off in a config file is not
+  detected and needs the check disabled where the container is run.
 - `[PLANNED]` A tag/release workflow (publish versioned images/binaries on git tags).
-- `[PLANNED]` Build and embed the web-ui SPA into the `arbiter-node` image. The image
-  carries only the binary, and `ui_dist` is not in the repository, so a container has no
-  interface until the Dockerfile gains a Node build stage that produces it.
+- `[DONE]` The image carries the web interface: a Node stage builds `web-ui` and the result
+  is copied to `/app/ui_dist`, where the api role serves it. `[PLANNED]` the Rust stage
+  copies the whole repository, so a change to the interface alone still rebuilds the
+  binary; copy only the workspace there to keep that layer cached.
 
 ## 11. Schema (`docker/init/000_schema.sql`)
 
+- `[PLANNED]` Schema migrations. The schema is one init script per backend, applied to an
+  empty database. Nothing upgrades an existing one: a change such as a new column or a
+  replaced index reaches a running installation only by hand (`ALTER TABLE ...`). SQLite
+  runs its script on every open with `IF NOT EXISTS`, which adds new tables and indexes
+  but never changes a table that is already there. Needed before anyone is asked to keep
+  data across an upgrade: versioned migrations for both backends, applied at start.
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).
@@ -471,7 +481,8 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   backstop poll is the correctness guarantee, so a missed notify only adds bounded lag.
 - `[PLANNED]` Migrate the remaining knobs to settings (worker `capacity`,
   tick/heartbeat intervals, `dead_after_secs`) via the same `RuntimeSettings` pattern.
-- `[PLANNED]` Key validation/whitelist + typed coercion; role-gate the write endpoint.
+- `[PLANNED]` Key validation/whitelist + typed coercion. `[DONE]` the write endpoint needs
+  the system admin.
 - `[PLANNED]` UI: a settings panel to view/edit (backend ready).
 - `[DONE]` Worker run-claiming wakes on a notification: `RunStore::await_runs_change`
   (channel `arbiter_runs`) is fired by `insert_job_run_if_missing` (scheduler
@@ -537,17 +548,12 @@ password would be persisted in `job_runs.config_snapshot`. Plan:
   flow**, since that is where keys and plaintext are actually handled. The recurring
   "doesn't feel secure/easy enough" worry should be resolved against this written model,
   not ad hoc.
-- `[PLANNED]` Resolve at execution, not at snapshot-build: the snapshot carries a secret
-  *reference* (id); the worker resolves the value just before connecting. Keeps plaintext
-  out of persisted snapshots. (Matches the core "Secret type holds id only, resolved at
-  the last moment" TODO.) Same convention extends to job **env vars**: a value may be a
-  secret reference (e.g. `secret:<id>`) resolved by the worker at execution -- the snapshot
-  stores the reference, never plaintext. (`set_job_env` already lands env; the resolver is
-  the future piece.)
-- `[PLANNED]` Encrypt at rest: a `secrets` table (id, name, ciphertext, timestamps) + a
-  `SecretStore` (set / resolve / list-without-values). Symmetric encryption with a master
-  key from config/env (single-binary friendly); pluggable external managers (Vault/KMS)
-  later; key rotation tracked separately.
+- `[DONE]` Resolve at execution, not at snapshot-build: the snapshot carries a secret
+  *reference*, and the worker resolves the value just before use, for DB passwords and for
+  job env vars (`secret:<name>`). Plaintext stays out of persisted snapshots.
+- `[DONE]` Encrypt at rest: a `secrets` table and a `SecretStore`, with values encrypted
+  under a key held only in node memory (see `SECRETS.md`, `KEK_ROTATION.md`). `[PLANNED]`
+  pluggable external managers (Vault/KMS).
 - `[DONE]` Configs reference a secret (not the value): `pgsql_configs`/`mysql_configs`
   `password_secret` holds a `secret:<name>` reference, resolved by the worker at execution.
   Shared-config CRUD is a `ConfigStore` (create/get/list/update/delete, soft-delete,
@@ -562,11 +568,11 @@ password would be persisted in `job_runs.config_snapshot`. Plan:
   creates/deletes; values are write-only (a create form, never shown back).
   `[DONE]` Writes need Operator or Admin, like the rest of the API.
 - `[PLANNED]` HTTP auth and SSH configs should reuse the same secret store when they land.
-- `[BUG]` A connection (DB config) is unique on host + port + username + database across
-  all tenants, and deleted ones still count (`pgsql_configs` / `mysql_configs`, both
-  stores). So a second tenant cannot register the database another tenant uses, a deleted
-  connection cannot be added again, and both fail as a 500 with the database's error text.
-  Wanted: unique per tenant among connections that are not deleted, and a 409 that says so.
+- `[DONE]` A connection (DB config) is unique on host + port + username + database inside a
+  tenant, among connections that are not deleted (partial unique indexes on
+  `pgsql_configs` / `mysql_configs`, both stores; conformance `config::target_unique_*`
+  and `config::deleted_target_*`). A taken target answers 409. Before, the rule spanned
+  all tenants and counted deleted rows, and failed as a 500.
 - `[PLANNED]` Decisions to confirm: encryption crate (e.g. `chacha20poly1305`/`aes-gcm`),
   master-key source, and the enforcing conformance angle (assert resolved snapshots never
   embed plaintext secrets).
@@ -600,9 +606,9 @@ Model is scope x level: scope = a user's `tenant_id` (`NULL` = system), level = 
   `secrets::isolated_per_tenant`.
 - `[DONE]` Secret tenant isolation (SECRETS.md I7): the worker resolves a run's secrets in
   its job's tenant, fail closed.
-- `[PLANNED]` Remaining: `cancel_run` tenant scoping (keyed by run id, needs the run's
-  tenant); create-user API sets the new user's tenant; tenant management + picker UI
-  (increment 4); per-tenant quotas later.
+- `[DONE]` `cancel_run` tenant scoping, and the create-user API setting the new user's
+  tenant. `[PLANNED]` a tenant picker for system admins (needs a scope override in the
+  API); per-tenant quotas later.
 
 ## Resolved (kept for the record)
 

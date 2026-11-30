@@ -28,6 +28,7 @@ export function runnerRows(config: RunnerConfig | ExecutableConfigSnapshotMeta):
     case 'shell':
       add('Command', config.command, 'code')
       add('Working directory', config.workingDir)
+      timeout(config.timeoutSec)
       if ('env' in config) names('Environment', config.env)
       break
     case 'http':

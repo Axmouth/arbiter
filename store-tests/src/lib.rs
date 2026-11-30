@@ -11,7 +11,7 @@ use std::sync::Arc;
 // `Store` brings its supertrait methods (ApiStore/JobStore/RunStore/WorkerStore)
 // into scope for `dyn Store`, so only the trait and the data types are imported.
 use arbiter_core::{
-    DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
+    ArbiterError, DbEngine, DEFAULT_TENANT_ID, ExecutableConfigSnapshotMeta, JobRunState, LogStream,
     MisfirePolicy, ResultStatus, RetryConfig, RunFilter, RunOutcome, RunnerConfig, Store,
     UserRole, WorkerRecord,
 };
@@ -363,6 +363,12 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             group: "claim",
+            name: "shell_timeout_reaches_the_run",
+            needs: &[],
+            run: |s| Box::pin(claim_shell_timeout_reaches_the_run(s)),
+        },
+        Case {
+            group: "claim",
             name: "carries_http_snapshot",
             needs: &[],
             run: |s| Box::pin(claim_carries_http_snapshot(s)),
@@ -523,6 +529,18 @@ pub fn cases() -> Vec<Case> {
             needs: &[],
             run: |s| Box::pin(config_scoped_by_tenant(s)),
         },
+        Case {
+            group: "config",
+            name: "target_unique_within_a_tenant",
+            needs: &[],
+            run: |s| Box::pin(config_target_unique_within_a_tenant(s)),
+        },
+        Case {
+            group: "config",
+            name: "deleted_target_can_be_added_again",
+            needs: &[],
+            run: |s| Box::pin(config_deleted_target_can_be_added_again(s)),
+        },
     ]
 }
 
@@ -579,6 +597,7 @@ fn shell() -> RunnerConfig {
     RunnerConfig::Shell {
         command: "echo hi".to_string(),
         working_dir: None,
+        timeout_sec: None,
     }
 }
 
@@ -1217,6 +1236,61 @@ async fn state_cancel_takes_only_queued(store: StoreRef) {
         store.cancel_run(Uuid::new_v4()).await.is_err(),
         "cancelling a run that does not exist is an error"
     );
+}
+
+// The shell runner's timeout is stored with the job, survives an edit, and is in the
+// snapshot a worker executes from. A timeout that is lost anywhere on that path is a
+// command that runs without limit.
+async fn claim_shell_timeout_reaches_the_run(store: StoreRef) {
+    let with_timeout = |secs: u32| RunnerConfig::Shell {
+        command: "echo hi".to_string(),
+        working_dir: None,
+        timeout_sec: Some(secs),
+    };
+    let timeout_of = |cfg: &RunnerConfig| match cfg {
+        RunnerConfig::Shell { timeout_sec, .. } => *timeout_sec,
+        other => panic!("expected a shell runner, got {}", other.type_of_str()),
+    };
+
+    let job = store
+        .create_job(
+            DEFAULT_TENANT_ID,
+            "limited",
+            Some("* * * * *".to_string()),
+            with_timeout(7),
+            1,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    assert_eq!(timeout_of(&job.runner_cfg), Some(7), "returned by create");
+    let got = store.get_job(job.id, None).await.expect("get_job");
+    assert_eq!(timeout_of(&got.runner_cfg), Some(7), "read back");
+
+    let updated = store
+        .update_job(job.id, None, None, Some(with_timeout(9)), None, None, None)
+        .await
+        .expect("update_job");
+    assert_eq!(timeout_of(&updated.runner_cfg), Some(9), "after an edit");
+    let listed = store.list_jobs(None).await.expect("list_jobs");
+    let in_list = listed.iter().find(|j| j.id == job.id).expect("listed");
+    assert_eq!(timeout_of(&in_list.runner_cfg), Some(9), "in the job list");
+
+    store.enable_job(job.id).await.expect("enable_job");
+    store
+        .insert_job_run_if_missing(job.id, Utc::now() - Duration::seconds(10))
+        .await
+        .expect("insert run");
+    let worker = seed_worker(&store).await;
+    let claimed = store.claim_job_runs(worker, 10).await.expect("claim_job_runs");
+    assert_eq!(claimed.len(), 1);
+    match &claimed[0].snapshot.as_ref().expect("snapshot").meta {
+        ExecutableConfigSnapshotMeta::Shell { timeout_sec, .. } => {
+            assert_eq!(*timeout_sec, Some(9), "in the snapshot the worker runs from")
+        }
+        other => panic!("expected a Shell snapshot, got {}", other.type_of_str()),
+    }
 }
 
 async fn state_adhoc_claimable(store: StoreRef) {
@@ -2676,6 +2750,75 @@ async fn config_scoped_by_tenant(store: StoreRef) {
         store.get_db_config(c2.id, None).await.expect("get").is_some(),
         "a system caller sees all tenants"
     );
+}
+
+// One live connection per target (host, port, user, database) inside a tenant. Another
+// tenant may point at the same database, and neither learns of the other.
+async fn config_target_unique_within_a_tenant(store: StoreRef) {
+    let t1 = store.create_tenant("uniq-t1").await.expect("create_tenant");
+    let t2 = store.create_tenant("uniq-t2").await.expect("create_tenant");
+    let mk = |tenant: Uuid, name: &'static str, engine: DbEngine| {
+        let store = store.clone();
+        async move {
+            store
+                .create_db_config(tenant, engine, name, "db.shared", 5432, "app", "secret:p", "main")
+                .await
+        }
+    };
+
+    mk(t1.id, "first", DbEngine::PgSql).await.expect("first connection");
+    let again = mk(t1.id, "second", DbEngine::PgSql).await;
+    assert!(
+        matches!(again, Err(ArbiterError::Conflict(_))),
+        "the same target twice in one tenant is a conflict, got {again:?}"
+    );
+    mk(t2.id, "theirs", DbEngine::PgSql)
+        .await
+        .expect("another tenant may use the same target");
+    // The two engines keep separate books.
+    mk(t1.id, "as-mysql", DbEngine::MySql)
+        .await
+        .expect("the same target under the other engine");
+
+    // Moving an existing connection onto a taken target is refused the same way.
+    let other = store
+        .create_db_config(t1.id, DbEngine::PgSql, "other", "db.other", 5432, "app", "secret:p", "main")
+        .await
+        .expect("a different target");
+    let moved = store
+        .update_db_config(other.id, None, Some("db.shared"), None, None, None, None)
+        .await;
+    assert!(
+        matches!(moved, Err(ArbiterError::Conflict(_))),
+        "an update onto a taken target is a conflict, got {moved:?}"
+    );
+}
+
+// A deleted connection is only marked deleted. It must not keep its target reserved.
+async fn config_deleted_target_can_be_added_again(store: StoreRef) {
+    let mk = || {
+        let store = store.clone();
+        async move {
+            store
+                .create_db_config(
+                    DEFAULT_TENANT_ID,
+                    DbEngine::PgSql,
+                    "warehouse",
+                    "db.reused",
+                    5432,
+                    "app",
+                    "secret:p",
+                    "main",
+                )
+                .await
+        }
+    };
+    let first = mk().await.expect("create");
+    store.delete_db_config(first.id).await.expect("delete");
+    let second = mk().await.expect("the target of a deleted connection is free again");
+    assert_ne!(first.id, second.id);
+    let listed = store.list_db_configs(None).await.expect("list");
+    assert_eq!(listed.iter().filter(|c| c.host == "db.reused").count(), 1);
 }
 
 async fn durability_definitions_survive(handle: Box<dyn DurableHandle>) {

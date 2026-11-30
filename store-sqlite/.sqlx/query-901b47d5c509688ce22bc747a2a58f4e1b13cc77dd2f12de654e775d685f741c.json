@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO job_runner_shell (job_id, command, working_dir, timeout_sec) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "901b47d5c509688ce22bc747a2a58f4e1b13cc77dd2f12de654e775d685f741c"
+}

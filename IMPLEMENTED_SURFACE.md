@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **146 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **152 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     `FOR UPDATE SKIP LOCKED` claim.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -49,7 +49,9 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 Six runner kinds, all end to end on both backends, executed from a config snapshot persisted
 at claim time:
 
-- **shell**: command + args + env.
+- **shell**: command + args + env, optional working directory and `timeout_sec`. On a
+  timeout the command is killed together with the processes it started, and the run's
+  error says so.
 - **http**: method/url/headers/body; retryable on 408/425/429/5xx + transport.
 - **pgsql** / **mysql**: execute a query via sqlx. The password is a `secret:<name>` reference
   resolved at execution; classifies success / failed / retryable (conn/timeout).
@@ -159,7 +161,8 @@ Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), a
 - **Secrets:** `POST/GET /secrets`, `DELETE /secrets/{id}`, `POST /secrets/rotate`,
   `GET /secrets/rotation`, `GET /secrets/rotation/stream` (SSE).
 - **Tenants:** `POST/GET /tenants`.
-- **DB configs:** `POST/GET /db-configs`, `GET/PATCH/DELETE /db-configs/{id}`.
+- **DB configs:** `POST/GET /db-configs`, `GET/PATCH/DELETE /db-configs/{id}`. One live
+  connection per host, port, user and database inside a tenant; a taken target is a 409.
 - **Node keys:** `GET /node-keys`, `POST /node-keys/{id}/approve|revoke`,
   `DELETE /node-keys/{id}` (evict). System-admin only.
 - **Auth/users (`/api`):** `POST /login`, `POST /logout`, `GET /me`, `GET /users`,
@@ -186,7 +189,7 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 146 backend conformance cases (both backends).
+- `arbiter-store-tests`: 152 backend conformance cases (both backends).
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio
@@ -194,7 +197,8 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 - `secrets` unit tests (15, incl. rotation barrier + lockout), `crypto` tests, worker
   full-flow (incl. retry + secret resolution) and live PG-gated DB-runner tests.
 - CI (Rust lint, tests and release build; a type-check and build of the web UI) +
-  Dockerfile (ghcr).
+  Dockerfile (ghcr). The image builds and carries the web interface, and has a health
+  check against `/health`.
 
 ## Not yet (pointers)
 

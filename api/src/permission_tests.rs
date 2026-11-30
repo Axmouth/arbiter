@@ -185,8 +185,8 @@ fn job_body(name: &str) -> Value {
     })
 }
 
-/// A connection with a host of its own. The stores allow one connection per host, port,
-/// user and database across all tenants, so two tests' connections must not share those.
+/// A connection with a host of its own. A tenant may hold one connection per host, port,
+/// user and database, and several of these tests add connections inside one tenant.
 fn connection_body(name: &str) -> Value {
     let host = format!("{}.example", Uuid::new_v4().simple());
     json!({
@@ -604,4 +604,25 @@ async fn an_account_cannot_delete_itself() {
             StatusCode::OK
         );
     }
+}
+
+#[tokio::test]
+async fn a_taken_connection_target_is_a_conflict() {
+    let w = world().await;
+    let body = json!({
+        "engine": "pgSql",
+        "name": "warehouse",
+        "host": "db.shared",
+        "port": 5432,
+        "username": "app",
+        "passwordSecret": "secret:none",
+        "database": "main",
+    });
+    let create = |actor| w.status(actor, Method::POST, "/api/v1/db-configs", Some(body.clone()));
+    assert_eq!(create(&w.tenant_operator).await, StatusCode::OK);
+    // Twice in one tenant: a conflict the caller can read, not a server error.
+    assert_eq!(create(&w.tenant_admin).await, StatusCode::CONFLICT);
+    // Another tenant, and the default tenant, may point at the same database.
+    assert_eq!(create(&w.other_tenant_admin).await, StatusCode::OK);
+    assert_eq!(create(&w.system_admin).await, StatusCode::OK);
 }
