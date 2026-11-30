@@ -3,7 +3,12 @@ import type { BackoffStrategy } from "./BackoffStrategy";
 import type { MisfirePolicy } from "./MisfirePolicy";
 import type { RunnerConfig } from "./RunnerConfig";
 
-export type JobSpec = { id: string, name: string, scheduleCron: string | null, enabled: boolean, runnerCfg: RunnerConfig, maxConcurrency: number, misfirePolicy: MisfirePolicy, 
+export type JobSpec = { id: string, name: string, scheduleCron: string | null, enabled: boolean, runnerCfg: RunnerConfig, 
+/**
+ * How many runs of the job may be in progress at once. Enforced when runs are
+ * claimed (see `RunStore::claim_job_runs`); further due runs wait in the queue.
+ */
+maxConcurrency: number, misfirePolicy: MisfirePolicy, 
 /**
  * Retry config. `max_attempts = 1` means no retry. A `retryable` run is requeued
  * with a backoff (jittered) until attempts are exhausted, then it fails.
