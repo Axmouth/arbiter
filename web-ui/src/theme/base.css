@@ -30,16 +30,15 @@ a {
   outline-offset: 2px;
 }
 
-/* Page frame. Content sits above the fixed background board. */
+/* Page frame. Content sits above the fixed background board.
+   The strip between the header and the first panel has one height on every page, so the
+   panel's top edge always crosses the board at the same line. That line runs through the
+   board's first row of modules and the central chip, which leaves them half under the
+   panel instead of standing clear in the strip. */
 .band {
   position: relative;
   z-index: 1;
-  min-height: 56px;
-}
-
-/* The overview leaves more of the board visible above its first row. */
-.band.tall {
-  min-height: 120px;
+  min-height: 72px;
 }
 
 .wrap {

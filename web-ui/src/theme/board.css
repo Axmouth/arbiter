@@ -11,11 +11,17 @@
   z-index: 0;
 }
 
+/* The drawing keeps its own size and is centered, like the content column. Scaled to the
+   window instead, it sat lower and further out on a wide screen, so what lined up with the
+   panels at one width did not at another. Wires and the grid run past the drawing's edges
+   and fill whatever width is left. */
 .scn svg {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  left: 50%;
+  width: 1440px;
+  height: 1700px;
+  margin-left: -720px;
   display: block;
   overflow: visible;
 }
@@ -48,35 +54,22 @@
   background: linear-gradient(90deg, var(--shade) 0, transparent 16%, transparent 84%, var(--shade) 100%);
 }
 
-/* Calm variant for table-heavy pages: dimmer, with no moving parts.
+/* Strength. The sign-in screen shows the board as drawn: full brightness, beams breathing.
+   Every signed-in page shows it one step down, and the same on all of them: dimmer, with
+   steady beams, so it sits behind tables and text without pulling at the eye. The pulses
+   on the buses and the chip's core keep moving; they are small and mostly under panels.
+   Two strengths split by page type were tried first and read as the lighting changing
+   from one page to the next.
    Beam settings are custom properties because the beams live inside reused drawings. */
-.scn.calm {
-  opacity: 0.62;
-  --beam-op: 0.32;
+.scn.cam-page {
+  opacity: 0.8;
+  --beam-op: 0.6;
   --beam-anim: none;
 }
 
-.scn.calm .pl {
-  display: none;
-}
-
-.scn.calm .core {
-  animation: none;
-}
-
-/* Each page looks at a different part of the board. */
-.scn.cam-jobs svg {
-  transform: translate(-320px, -380px);
-}
-
-.scn.cam-runs svg {
-  transform: translate(260px, -640px);
-}
-
-.scn.cam-workers svg {
-  transform: translate(-140px, -60px);
-}
-
+/* The sign-in screen has no page frame and centers one panel, so it frames the board
+   around that panel. Every other page shows the board where it is drawn: a different
+   offset per page read as the background jumping about. */
 .scn.cam-login svg {
   transform: translate(170px, 190px);
 }

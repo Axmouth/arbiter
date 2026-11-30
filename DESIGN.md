@@ -26,9 +26,21 @@ enough to read tables on for hours.
 - It is fixed behind the page and drifts slowly as the page scrolls: 150px over the first
   2500px scrolled, then it holds. The amount depends on distance scrolled, not on the page's
   length, so it sits in the same place on every page for the same scroll.
-- Each section looks at a different part of the board (a fixed offset per section).
-- Pages that are mostly tables and text use the **calm** board: dimmer, with no moving
-  parts. The Overview shows it at full strength.
+- It sits in the same place on every page. A different offset per section was tried and
+  read as the background jumping when moving between pages. Only the sign-in screen, which
+  has no page frame, frames it around its one panel.
+- It is drawn at its own size, one unit to a pixel, and centered like the content column.
+  It does not scale with the window, so it lines up with the panels the same way at every
+  width; its wires and grid run on past the drawing to fill a wide screen.
+- The strip between the header and the first panel is 72px on every page, which puts the
+  panel's top edge 136px down. The top of the board is composed against that line: modules
+  and the chip straddle it, half under the panel, and no junction or pad stands alone above
+  it. Parts of the board should look tucked under the glass, not parked in front of it.
+- It has two strengths. The sign-in screen shows it as drawn: full brightness, beams
+  breathing. Every signed-in page shows it one step down and the same on all of them (80%,
+  steady beams at 60%), so it stays behind tables and text. The pulses on the buses and the
+  chip's core keep moving. A split by page type (full on the Overview, dim on table pages)
+  was tried and read as the lighting changing from page to page.
 - With reduced motion requested, nothing on the board moves.
 
 ## Glass panels

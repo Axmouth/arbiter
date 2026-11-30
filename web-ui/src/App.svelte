@@ -83,27 +83,19 @@
   }
   const section = $derived(sections[view.page])
 
-  // Each area looks at its own part of the board. Pages that are mostly tables and text use
-  // the calm board, so it does not compete with the content.
-  const cameras: Record<Section, Camera> = {
-    overview: 'overview',
-    jobs: 'jobs',
-    runs: 'runs',
-    workers: 'workers',
-    settings: 'workers',
-    api: 'jobs',
-  }
-  const camera = $derived<Camera>(section ? cameras[section] : 'login')
-  const calm = $derived(section !== null && section !== 'overview' && section !== 'workers')
+  // Every signed-in page shows the board in the same place and at the same strength, so
+  // the background stays put while moving between pages. Only the sign-in screen, which has
+  // no page frame and nothing for the board to compete with, shows it differently.
+  const camera = $derived<Camera>(section ? 'page' : 'login')
 </script>
 
-<Board {calm} {camera} />
+<Board {camera} />
 
 {#if view.page === 'login'}
   <LoginPage />
 {:else}
   <Header {section} />
-  <div class="band" class:tall={view.page === 'overview'} aria-hidden="true"></div>
+  <div class="band" aria-hidden="true"></div>
   <main class="wrap">
     {#if view.page === 'overview'}
       <OverviewPage />
