@@ -287,6 +287,56 @@ CREATE TABLE run_log_chunks (
 );
 
 ----------------------------
+-- Events and notifications (see NOTIFICATIONS.md)
+----------------------------
+
+-- Something that happened to a tenant's jobs, written in the same transaction as the
+-- change it describes. payload is the whole event as it is sent (core::EventPayload):
+-- copies, not references, so it still reads right after the job is renamed or the run is
+-- pruned. That is also why job_id and run_id carry no foreign key.
+CREATE TABLE events (
+    id UUID PRIMARY KEY,
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    kind TEXT NOT NULL,
+    job_id UUID,
+    run_id UUID,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Where to send word of a tenant's failed runs. job_id NULL = every job of the tenant.
+-- signing_secret is a secret reference (secret:<name>), never the key itself.
+CREATE TABLE notification_rules (
+    id UUID PRIMARY KEY,
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    name TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    job_id UUID REFERENCES jobs(id),
+    url TEXT NOT NULL,
+    signing_secret TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at TIMESTAMPTZ DEFAULT NULL
+);
+
+-- One event on its way to one rule's address. Written with the event (the outbox), then
+-- claimed and sent by nodes. state: pending | delivered | failed. A pending row is due
+-- when next_attempt_at has passed; a claim pushes that forward by a lease, so a node that
+-- dies mid-send delays the delivery instead of losing it.
+CREATE TABLE notification_deliveries (
+    id UUID PRIMARY KEY,
+    rule_id UUID NOT NULL REFERENCES notification_rules(id),
+    event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    response_status INT,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    UNIQUE (rule_id, event_id)
+);
+
+----------------------------
 -- Indexes
 ----------------------------
 
@@ -313,6 +363,26 @@ CREATE INDEX job_runs_queued_sched_idx
 CREATE INDEX job_runs_running_job_idx
     ON job_runs(job_id)
     WHERE state = 'running';
+
+
+-- The queue of deliveries waiting to be sent, in the order they come due. Partial: rows
+-- leave it as soon as they are delivered or given up on.
+CREATE INDEX notification_deliveries_due_idx
+    ON notification_deliveries(next_attempt_at)
+    WHERE state = 'pending';
+
+-- A rule's recent deliveries, newest first, for its page.
+CREATE INDEX notification_deliveries_rule_idx
+    ON notification_deliveries(rule_id, created_at DESC);
+
+-- Rules to match when an event is recorded: the live ones of a tenant.
+CREATE INDEX notification_rules_tenant_idx
+    ON notification_rules(tenant_id)
+    WHERE deleted_at IS NULL;
+
+-- Pruning events by age.
+CREATE INDEX events_created_idx
+    ON events(created_at);
 
 
 -- Speeds up listing recent runs:

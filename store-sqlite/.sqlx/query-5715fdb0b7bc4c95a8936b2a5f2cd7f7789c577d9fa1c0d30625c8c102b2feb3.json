@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_rules\n               SET name = COALESCE(?2, name),\n                   enabled = COALESCE(?3, enabled),\n                   url = COALESCE(?4, url),\n                   job_id = CASE WHEN ?5 THEN ?6 ELSE job_id END,\n                   signing_secret = CASE WHEN ?7 THEN ?8 ELSE signing_secret END\n               WHERE id = ?1 AND deleted_at IS NULL\n               RETURNING id AS \"id!: Uuid\", tenant_id AS \"tenant_id!: Uuid\", name AS \"name!\",\n                         enabled AS \"enabled!: bool\", job_id AS \"job_id?: Uuid\", url AS \"url!\",\n                         signing_secret, created_at AS \"created_at!: DateTime<Utc>\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "tenant_id!: Uuid",
+        "ordinal": 1,
+        "type_info": "Blob"
+      },
+      {
+        "name": "name!",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "job_id?: Uuid",
+        "ordinal": 4,
+        "type_info": "Blob"
+      },
+      {
+        "name": "url!",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "signing_secret",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at!: DateTime<Utc>",
+        "ordinal": 7,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5715fdb0b7bc4c95a8936b2a5f2cd7f7789c577d9fa1c0d30625c8c102b2feb3"
+}

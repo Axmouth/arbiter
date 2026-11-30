@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(next_attempt_at) AS \"next?: DateTime<Utc>\"\n               FROM notification_deliveries WHERE state = 'pending'",
+  "describe": {
+    "columns": [
+      {
+        "name": "next?: DateTime<Utc>",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1ffa633030bf63e7f00e58d9b7c96dfd561e6f36546b57af6e4e88135210c99b"
+}

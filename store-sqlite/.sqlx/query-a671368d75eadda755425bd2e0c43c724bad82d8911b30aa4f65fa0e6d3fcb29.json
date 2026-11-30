@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: Uuid\", tenant_id AS \"tenant_id!: Uuid\", name AS \"name!\",\n                      enabled AS \"enabled!: bool\", job_id AS \"job_id?: Uuid\", url AS \"url!\",\n                      signing_secret, created_at AS \"created_at!: DateTime<Utc>\"\n               FROM notification_rules\n               WHERE deleted_at IS NULL AND (?1 IS NULL OR tenant_id = ?1)\n               ORDER BY name, created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "tenant_id!: Uuid",
+        "ordinal": 1,
+        "type_info": "Blob"
+      },
+      {
+        "name": "name!",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "job_id?: Uuid",
+        "ordinal": 4,
+        "type_info": "Blob"
+      },
+      {
+        "name": "url!",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "signing_secret",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at!: DateTime<Utc>",
+        "ordinal": 7,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a671368d75eadda755425bd2e0c43c724bad82d8911b30aa4f65fa0e6d3fcb29"
+}

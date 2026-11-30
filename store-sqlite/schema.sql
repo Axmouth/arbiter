@@ -211,3 +211,49 @@ CREATE UNIQUE INDEX IF NOT EXISTS pgsql_configs_target_per_tenant
 CREATE UNIQUE INDEX IF NOT EXISTS mysql_configs_target_per_tenant
     ON mysql_configs (tenant_id, host, port, username, database)
     WHERE deleted_at IS NULL;
+
+-- Events and notifications (see NOTIFICATIONS.md, and the comments on the same tables in
+-- docker/init/000_schema.sql). payload is core::EventPayload as JSON text.
+CREATE TABLE IF NOT EXISTS events (
+    id BLOB PRIMARY KEY,
+    tenant_id BLOB NOT NULL,
+    kind TEXT NOT NULL,
+    job_id BLOB,
+    run_id BLOB,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_rules (
+    id BLOB PRIMARY KEY,
+    tenant_id BLOB NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    job_id BLOB,
+    url TEXT NOT NULL,
+    signing_secret TEXT,
+    created_at TEXT NOT NULL,
+    deleted_at TEXT DEFAULT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id BLOB PRIMARY KEY,
+    rule_id BLOB NOT NULL,
+    event_id BLOB NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    response_status INTEGER,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    UNIQUE (rule_id, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
+    ON notification_deliveries(next_attempt_at) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS notification_deliveries_rule_idx
+    ON notification_deliveries(rule_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS notification_rules_tenant_idx
+    ON notification_rules(tenant_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS events_created_idx ON events(created_at);

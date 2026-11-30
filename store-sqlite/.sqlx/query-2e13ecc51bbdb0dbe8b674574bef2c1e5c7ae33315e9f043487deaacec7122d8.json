@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_deliveries SET state = 'failed', last_error = 'the rule was deleted', finished_at = ? WHERE rule_id = ? AND state = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2e13ecc51bbdb0dbe8b674574bef2c1e5c7ae33315e9f043487deaacec7122d8"
+}

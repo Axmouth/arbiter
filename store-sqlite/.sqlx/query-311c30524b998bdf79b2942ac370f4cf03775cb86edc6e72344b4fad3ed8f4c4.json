@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_deliveries\n               SET attempts = attempts + 1, next_attempt_at = ?\n               WHERE id IN (\n                   SELECT d.id FROM notification_deliveries d\n                   JOIN notification_rules r ON r.id = d.rule_id\n                   WHERE d.state = 'pending' AND d.next_attempt_at <= ?\n                     AND r.deleted_at IS NULL\n                   ORDER BY d.next_attempt_at LIMIT ?\n               )\n               RETURNING id AS \"id!: Uuid\", attempts AS \"attempts!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "attempts!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "311c30524b998bdf79b2942ac370f4cf03775cb86edc6e72344b4fad3ed8f4c4"
+}

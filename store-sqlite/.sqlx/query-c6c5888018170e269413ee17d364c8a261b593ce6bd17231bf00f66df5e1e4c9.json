@@ -1,0 +1,68 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT jr.scheduled_for AS \"scheduled_for!: DateTime<Utc>\",\n                  jr.started_at AS \"started_at?: DateTime<Utc>\",\n                  jr.finished_at AS \"finished_at?: DateTime<Utc>\",\n                  jr.attempt AS \"attempt!: i64\", jr.exit_code, jr.error,\n                  j.id AS \"job_id!: Uuid\", j.name AS \"job_name!\",\n                  j.tenant_id AS \"tenant_id!: Uuid\"\n           FROM job_runs jr JOIN jobs j ON j.id = jr.job_id\n           WHERE jr.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "scheduled_for!: DateTime<Utc>",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "started_at?: DateTime<Utc>",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "finished_at?: DateTime<Utc>",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "attempt!: i64",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "exit_code",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "error",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "job_id!: Uuid",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "job_name!",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "tenant_id!: Uuid",
+        "ordinal": 8,
+        "type_info": "Blob"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "c6c5888018170e269413ee17d364c8a261b593ce6bd17231bf00f66df5e1e4c9"
+}

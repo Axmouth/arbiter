@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.tenant_id AS \"tenant_id!: Uuid\", r.url AS \"url!\", r.signing_secret,\n                          e.payload AS \"payload!\"\n                   FROM notification_deliveries d\n                   JOIN notification_rules r ON r.id = d.rule_id\n                   JOIN events e ON e.id = d.event_id\n                   WHERE d.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "tenant_id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "url!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "signing_secret",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "payload!",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "93949c42b986607506e7e5bbdf178306308bbe79be0060368b1f4606e2baa168"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM notification_deliveries WHERE event_id IN (SELECT id FROM events WHERE created_at < ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "8452d93915c962ad1c2f056b9eae4f3fd9245335978bc833f73a31711e966bc3"
+}

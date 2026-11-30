@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: Uuid\" FROM notification_rules\n               WHERE tenant_id = ? AND enabled = 1 AND deleted_at IS NULL\n                 AND (job_id IS NULL OR job_id = ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Uuid",
+        "ordinal": 0,
+        "type_info": "Blob"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "49ceb24b2bab0bd1c8fb2d4406b6fcfc6c35b0653208eaa783477bdd8d35ee18"
+}
