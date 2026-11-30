@@ -41,6 +41,7 @@ fn worker_cfg() -> WorkerConfig {
         tick_interval_ms: 50,
         heartbeat_interval_ms: 1_000,
         dead_after_secs: 30,
+        shutdown_grace_secs: 30,
         restart_count: 0,
         version: "test".to_string(),
     }

@@ -381,8 +381,26 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[PLANNED]` Reenact-run endpoint: re-run a past run from its stored `config_snapshot`
   (distinct from ad-hoc run, which runs the job's *current* definition on demand).
 - `[PLANNED]` Ad-hoc run scheduled for a future datetime (a one-off, not "run now").
-- `[PLANNED]` Graceful shutdown: on SIGTERM stop claiming and drain/await (or requeue)
-  in-flight runs before exit.
+- `[DONE]` Graceful shutdown. On a stop signal (Ctrl+C, SIGTERM, Ctrl+Break) the node
+  stops planning and claiming, waits up to `worker.shutdown_grace_secs` (default 30) for
+  its runs in progress, then stops the ones still going (a subprocess with everything it
+  started) and hands them back to the queue at once, so another worker starts them
+  without waiting for this one to be declared dead. A second signal ends the wait, a
+  third ends the process. The API keeps serving until the worker is done. A run that is
+  handed back, or reclaimed from a dead worker, keeps its attempt number and loses the
+  output of the execution that was cut short (before, that output stayed and hid the
+  first chunks of the next execution). Worker tests in `worker/tests/shutdown.rs`,
+  conformance `release::*` and `reaper::requeued_run_starts_with_clean_output`. Checked
+  live on Windows and in the Linux image. Left open:
+  - `[IDEA]` Ask the job to stop before killing it: SIGTERM to its process group, a short
+    wait, then the kill. Unix only; Windows has no counterpart for a console tree.
+  - `[PLANNED]` A stopping node looks like any other until it is gone: `/health` answers
+    as usual and the workers page shows it alive until its last heartbeat ages out
+    (`dead_after_secs`). A draining state would let a load balancer and the page tell.
+  - `[PLANNED]` The scheduler's leader lease is left to run out (10 s) instead of being
+    given up, so planning pauses for that long when the leader stops.
+  - `[PLANNED]` A run page that is open while its run is handed back has read part of
+    the old output; whether it follows the next execution without a reload is unchecked.
 
 ## 9. UI (no changes yet; queued)
 

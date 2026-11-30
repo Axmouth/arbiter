@@ -48,3 +48,13 @@ backstop_secs = 180
 # wakes it immediately for new/ad-hoc/retry work, so this only bounds idle polling and
 # can be minutes-scale. 0 = no bound (rely on the notification). Default 300 (5 min).
 claim_backstop_secs = 300
+
+# How long a node that was asked to stop (Ctrl+C, SIGTERM, `docker stop`) waits for its
+# runs in progress to finish. Runs still going after that are stopped and put back in the
+# queue, where another worker, or this node once restarted, starts them again from the
+# beginning. 0 = do not wait. A second stop signal ends the wait early.
+# Whatever stops the node must allow at least this long plus a few seconds before killing
+# the process: `docker stop -t 40`, `stop_grace_period: 40s` in Compose,
+# `terminationGracePeriodSeconds: 40` in Kubernetes. Docker's own default is 10 seconds.
+# Environment: ARBITER_WORKER_SHUTDOWN_GRACE_SECS. Default 30.
+shutdown_grace_secs = 30

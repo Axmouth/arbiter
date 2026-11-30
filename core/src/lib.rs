@@ -376,6 +376,9 @@ pub struct WorkerConfig {
     pub tick_interval_ms: u64,
     pub heartbeat_interval_ms: u64,
     pub dead_after_secs: u32,
+    /// How long a stopping worker waits for runs in progress to finish before it ends
+    /// them and hands them back to the queue. `0` = do not wait.
+    pub shutdown_grace_secs: u64,
     pub restart_count: u32,
     pub version: String,
 }

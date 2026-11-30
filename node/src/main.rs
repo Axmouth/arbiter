@@ -3,12 +3,13 @@ use arbiter_core::{ArbiterError, Clock, SecretAdmin, SecretResolver, SystemClock
 use arbiter_core::{Result, RuntimeDefaults, RuntimeSettings, SchedulerConfig, WorkerConfig};
 use arbiter_scheduler::run_scheduler_loop;
 use arbiter_store_pg::PgStore;
-use arbiter_worker::run_worker_loop;
+use arbiter_worker::{Shutdown, run_worker_loop};
 use fd_lock::RwLock;
 use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
 use tokio::fs::{File, OpenOptions};
 use tokio::{fs, io::AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 struct WorkerIdentity {
@@ -64,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
         tick_interval_ms: 200,
         heartbeat_interval_ms: 2_000,
         dead_after_secs: 30,
+        shutdown_grace_secs: cfg.worker.shutdown_grace_secs,
         restart_count: identity.restart_count,
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
@@ -161,38 +163,139 @@ async fn main() -> anyhow::Result<()> {
         cfg.roles.worker,
     );
 
+    // Stop signals, watched from here on. Before this point a signal ends the process
+    // the default way, which is right: nothing has been claimed yet.
+    let shutdown = Shutdown::default();
+    tokio::spawn(watch_stop_signals(shutdown.clone()));
+
     // Scheduler role
-    if cfg.roles.scheduler {
+    let scheduler = cfg.roles.scheduler.then(|| {
         let store_for_scheduler = store.clone();
         let worker_id = worker_cfg.worker_id;
         let settings = runtime_settings.clone();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         tokio::spawn(async move {
             run_scheduler_loop(store_for_scheduler, scheduler_cfg, worker_id, settings, clock).await;
-        });
-    }
+        })
+    });
 
     // Worker role
-    if cfg.roles.worker {
+    let worker_id = worker_cfg.worker_id;
+    let mut worker = cfg.roles.worker.then(|| {
         let store_for_worker = store.clone();
         let secrets: arbiter_worker::Secrets =
             Some(secret_manager.clone() as Arc<dyn SecretResolver + Send + Sync>);
         let settings = runtime_settings.clone();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let shutdown = shutdown.clone();
         tokio::spawn(async move {
-            run_worker_loop(store_for_worker, worker_cfg, secrets, settings, clock).await;
-        });
+            run_worker_loop(store_for_worker, worker_cfg, secrets, settings, clock, shutdown).await;
+        })
+    });
+
+    // API role. Without it there is no server, and this future only waits to be told to
+    // stop.
+    let api_stop = CancellationToken::new();
+    let api = async {
+        if cfg.roles.api {
+            arbiter_api::seed_admin(store.as_ref(), &cfg.admin).await?;
+            let secret_admin: Option<Arc<dyn SecretAdmin>> = Some(secret_manager.clone());
+            let stop = api_stop.clone().cancelled_owned();
+            arbiter_api::run_http_api(store.clone(), secret_admin, &cfg.api, stop).await
+        } else {
+            api_stop.cancelled().await;
+            Ok(())
+        }
+    };
+    tokio::pin!(api);
+
+    // Run until asked to stop. The API ending first is a failure (for example its port is
+    // taken), and ends the node as it did before.
+    tokio::select! {
+        res = &mut api => return res,
+        _ = shutdown.drain.cancelled() => {}
     }
 
-    // API role (foreground). Without it the node has no server to block on, so it parks.
-    if cfg.roles.api {
-        arbiter_api::seed_admin(store.as_ref(), &cfg.admin).await?;
-        let secret_admin: Option<Arc<dyn SecretAdmin>> = Some(secret_manager.clone());
-        arbiter_api::run_http_api(store.clone(), secret_admin, &cfg.api).await?;
-    } else {
-        futures::future::pending::<()>().await;
+    // Stopping, in the order that loses the least:
+    // 1. The scheduler stops planning. It holds nothing that needs handing over: every
+    //    insert of a run is one idempotent statement, and its leader lease runs out by
+    //    itself within seconds.
+    // 2. The worker takes no more runs and waits for the ones in progress, then hands
+    //    back whatever is left (arbiter_worker::drain_and_release).
+    // 3. The API keeps serving until then, so that a page that is open shows the last
+    //    runs finishing, and a run page keeps receiving output.
+    tracing::info!("{worker_id}: stop requested; send the signal again to stop without waiting for runs");
+    if let Some(scheduler) = scheduler {
+        scheduler.abort();
     }
+    if let Some(worker) = worker.as_mut() {
+        tokio::select! {
+            res = &mut api => return res,
+            _ = worker => {}
+        }
+    }
+    api_stop.cancel();
+    if tokio::time::timeout(API_STOP_WAIT, &mut api).await.is_err() {
+        tracing::debug!("open connections did not end in {API_STOP_WAIT:?}; closing them");
+    }
+    tracing::info!("{worker_id}: node stopped");
     Ok(())
+}
+
+/// How long the API gets to finish open requests once the node has otherwise stopped.
+/// Event streams never end by themselves, so this is a limit and not an expectation.
+const API_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Turns stop signals into the two steps of [`Shutdown`]: the first asks the node to stop
+/// once its runs in progress are done, the second to stop without waiting for them, and
+/// a third ends the process on the spot, in case stopping itself is stuck.
+///
+/// Signals: Ctrl+C everywhere; SIGTERM on Unix, which is what `docker stop`, systemd and
+/// Kubernetes send; Ctrl+Break and the console being closed on Windows.
+async fn watch_stop_signals(shutdown: Shutdown) {
+    for step in 1.. {
+        stop_signal().await;
+        match step {
+            1 => shutdown.drain.cancel(),
+            2 => {
+                tracing::info!("second stop signal: not waiting for runs in progress");
+                shutdown.now.cancel();
+            }
+            _ => {
+                tracing::warn!("third stop signal: exiting at once");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// Resolves on the next stop signal.
+#[cfg(unix)]
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Registering can only fail if the runtime has no signal driver, in which case there
+    // is nothing to wait for and the node keeps its default behaviour.
+    let Ok(mut term) = signal(SignalKind::terminate()) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+/// Resolves on the next stop signal.
+#[cfg(windows)]
+async fn stop_signal() {
+    use tokio::signal::windows::{ctrl_break, ctrl_close};
+    let (Ok(mut brk), Ok(mut close)) = (ctrl_break(), ctrl_close()) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = brk.recv() => {}
+        _ = close.recv() => {}
+    }
 }
 
 /// Load this node's KEK, or - when a KEK already exists but no share is sealed to this

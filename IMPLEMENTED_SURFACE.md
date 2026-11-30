@@ -64,6 +64,12 @@ at claim time:
 ## Runs, outcomes, retry
 
 - Worker capacity (RAII counter), heartbeat + dead-worker reclaim on a dedicated task.
+- **Stopping a node** (Ctrl+C, SIGTERM as sent by `docker stop`, Ctrl+Break): it takes
+  no more runs, waits up to `worker.shutdown_grace_secs` (default 30, env
+  `ARBITER_WORKER_SHUTDOWN_GRACE_SECS`, `0` = no wait) for the ones in progress, then
+  stops what is left and puts it back in the queue for another worker to start again. A
+  second signal skips the wait. Exit code 0. Whatever stops the node has to allow the
+  grace period plus a few seconds (`stop_grace_period` in Compose).
 - **Per-job concurrency limit** (`max_concurrency`, at least 1): a job never has more runs
   in progress than its limit, across all workers. Further due runs, "run now" included,
   wait in the queue and start oldest first as runs finish; a waiting run does not keep

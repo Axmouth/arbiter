@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Optional secret resolver shared with run execution. `None` disables secret refs.
@@ -26,23 +27,81 @@ impl Drop for RunGuard {
     }
 }
 
+/// How a worker is told to stop, in two steps. Clones share the same state.
+///
+/// `drain` asks it to take no more runs and to wait for those in progress.
+/// `now` ends that wait: the runs still in progress are stopped and handed back to the
+/// queue. The worker sets `now` itself once its grace period is over; whoever started the
+/// worker may set it earlier, for example on a second stop signal.
+#[derive(Clone, Default)]
+pub struct Shutdown {
+    pub drain: CancellationToken,
+    pub now: CancellationToken,
+}
+
+/// What a run task needs to know about the worker stopping.
+struct RunCtl {
+    /// Set when the run has to stop without finishing (`Shutdown::now`).
+    stop: CancellationToken,
+    /// Whether the run was stopped that way. Its outcome then says nothing about the job,
+    /// and the run is left in the running state for the worker to hand back.
+    interrupted: AtomicBool,
+}
+
+impl RunCtl {
+    fn new(stop: CancellationToken) -> Self {
+        Self { stop, interrupted: AtomicBool::new(false) }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+
+    /// Runs `work` unless the worker has to stop first, in which case `work` is dropped.
+    /// For runners that hold nothing a drop does not release (a request, a database
+    /// connection). A subprocess needs its process tree killed, so `run_subprocess`
+    /// watches `stop` itself.
+    async fn unless_stopped<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::select! {
+            out = work => out,
+            _ = self.stop.cancelled() => {
+                self.interrupted.store(true, Ordering::Relaxed);
+                Err(ArbiterError::ExecutionError("interrupted: the worker is stopping".into()))
+            }
+        }
+    }
+}
+
+/// How long a stopping worker waits for run tasks to end after telling them to stop,
+/// before it hands their runs back regardless. Covers killing a process tree and the
+/// bounded read of its remaining output.
+const STOP_RUNS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 // TODO: algo to determine job's "work units" over time? And worker capacity?
+/// Claims and executes runs until `shutdown.drain` is set, then drains (see
+/// [`drain_and_release`]) and returns.
 pub async fn run_worker_loop(
     store: Arc<dyn Store + Send + Sync>,
     cfg: WorkerConfig,
     secrets: Secrets,
     settings: Arc<RuntimeSettings>,
     clock: Arc<dyn Clock>,
-) -> ! {
+    shutdown: Shutdown,
+) {
     // In-flight run tasks, so the worker honors its capacity instead of over-spawning.
     let running = Arc::new(AtomicU32::new(0));
 
     // Heartbeat + dead-worker reclaim run on their own cadence so the claim loop can
-    // sleep for minutes when idle without ever looking dead.
-    spawn_heartbeat(store.clone(), cfg.clone());
+    // sleep for minutes when idle without ever looking dead. It keeps going while the
+    // worker drains: a worker that waits for its runs must not be declared dead and have
+    // them taken away.
+    let heartbeat = spawn_heartbeat(store.clone(), cfg.clone());
 
     let mut last_prune: Option<DateTime<Utc>> = None;
     loop {
+        if shutdown.drain.is_cancelled() {
+            break;
+        }
         let now = clock.now();
 
         // Retention: the leader prunes old terminal runs on its own interval. Runtime
@@ -77,7 +136,10 @@ pub async fn run_worker_loop(
 
         // Claim + spawn due runs up to capacity. The output cap is read live per tick.
         let max_log_bytes = settings.max_log_bytes();
-        if let Err(e) = worker_tick(store.clone(), &cfg, &running, &secrets, max_log_bytes).await {
+        if let Err(e) =
+            claim_and_spawn(store.clone(), &cfg, &running, &secrets, max_log_bytes, &shutdown.now)
+                .await
+        {
             tracing::error!("{}: worker_tick error: {e:?}", cfg.worker_id);
         }
 
@@ -99,13 +161,85 @@ pub async fn run_worker_loop(
         tokio::select! {
             _ = tokio::time::sleep(sleep_for) => {}
             _ = store.await_runs_change() => {}
+            _ = shutdown.drain.cancelled() => {}
         }
+    }
+
+    drain_and_release(&store, &cfg, &running, &shutdown).await;
+    heartbeat.abort();
+}
+
+/// The end of a worker's life: wait for the runs in progress, up to the grace period, then
+/// stop the ones that are left and hand them back to the queue.
+///
+/// Runs that finish in time are recorded as usual. A run that does not is stopped (a
+/// subprocess with everything it started) and requeued under the same attempt number,
+/// exactly as if the worker had died and been reclaimed, only without the wait for it to
+/// be declared dead. The job therefore has to tolerate starting again, which was already
+/// true for a worker that crashes.
+async fn drain_and_release(
+    store: &Arc<dyn Store + Send + Sync>,
+    cfg: &WorkerConfig,
+    running: &Arc<AtomicU32>,
+    shutdown: &Shutdown,
+) {
+    let wid = cfg.worker_id;
+    let in_progress = || running.load(Ordering::Relaxed);
+    let poll = std::time::Duration::from_millis(50);
+
+    if in_progress() > 0 && !shutdown.now.is_cancelled() {
+        tracing::info!(
+            "{wid}: stopping: waiting up to {}s for {} run(s) in progress",
+            cfg.shutdown_grace_secs,
+            in_progress()
+        );
+        let grace = std::time::Duration::from_secs(cfg.shutdown_grace_secs);
+        let wait = async {
+            while in_progress() > 0 {
+                tokio::time::sleep(poll).await;
+            }
+        };
+        tokio::select! {
+            _ = wait => {}
+            _ = tokio::time::sleep(grace) => {}
+            _ = shutdown.now.cancelled() => {}
+        }
+    }
+
+    if in_progress() > 0 {
+        tracing::info!(
+            "{wid}: stopping {} run(s) still in progress; they go back to the queue",
+            in_progress()
+        );
+        shutdown.now.cancel();
+        let ended = async {
+            while in_progress() > 0 {
+                tokio::time::sleep(poll).await;
+            }
+        };
+        if tokio::time::timeout(STOP_RUNS_WAIT, ended).await.is_err() {
+            tracing::warn!("{wid}: {} run task(s) did not end in time", in_progress());
+        }
+    }
+
+    // Covers every run still marked as this worker's: the ones just stopped, and any whose
+    // task did not end in time. A run recorded as finished is no longer running and is
+    // not touched.
+    match store.release_worker_runs(wid).await {
+        Ok(0) => tracing::info!("{wid}: stopped, no runs left in progress"),
+        Ok(n) => tracing::info!("{wid}: stopped, handed {n} run(s) back to the queue"),
+        Err(e) => tracing::error!(
+            "{wid}: could not hand runs back, they wait to be reclaimed: {e:?}"
+        ),
     }
 }
 
 /// Heartbeat + dead-worker reclaim on a fixed cadence, independent of the claim loop's
 /// (possibly long) idle sleeps, so liveness detection is never starved.
-fn spawn_heartbeat(store: Arc<dyn Store + Send + Sync>, cfg: WorkerConfig) {
+fn spawn_heartbeat(
+    store: Arc<dyn Store + Send + Sync>,
+    cfg: WorkerConfig,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let rec = WorkerRecord {
@@ -126,7 +260,7 @@ fn spawn_heartbeat(store: Arc<dyn Store + Send + Sync>, cfg: WorkerConfig) {
             }
             snooze(std::time::Duration::from_millis(cfg.heartbeat_interval_ms), 30).await;
         }
-    });
+    })
 }
 
 /// When the worker should next wake to claim: at the next run's due time, but never later
@@ -148,12 +282,27 @@ fn worker_next_wake(
     wake.max(now)
 }
 
+/// One claim pass for a worker that is not being stopped: claims due runs up to the free
+/// capacity and starts them.
 pub async fn worker_tick(
     store: Arc<dyn Store + Sync + Send>,
     cfg: &WorkerConfig,
     running: &Arc<AtomicU32>,
     secrets: &Secrets,
     max_log_bytes: u64,
+) -> Result<()> {
+    claim_and_spawn(store, cfg, running, secrets, max_log_bytes, &CancellationToken::new()).await
+}
+
+/// Claims due runs up to the free capacity and starts them. `stop_runs` is the signal the
+/// started runs watch to stop without finishing (`Shutdown::now`).
+async fn claim_and_spawn(
+    store: Arc<dyn Store + Sync + Send>,
+    cfg: &WorkerConfig,
+    running: &Arc<AtomicU32>,
+    secrets: &Secrets,
+    max_log_bytes: u64,
+    stop_runs: &CancellationToken,
 ) -> Result<()> {
     let available = cfg.capacity.saturating_sub(running.load(Ordering::Relaxed));
     if available == 0 {
@@ -167,7 +316,15 @@ pub async fn worker_tick(
     let wid = cfg.worker_id;
     for run in runs {
         running.fetch_add(1, Ordering::Relaxed);
-        spawn_run_task(store.clone(), wid, run, running.clone(), secrets.clone(), max_log_bytes);
+        spawn_run_task(
+            store.clone(),
+            wid,
+            run,
+            running.clone(),
+            secrets.clone(),
+            max_log_bytes,
+            stop_runs.clone(),
+        );
     }
 
     if runs_num > 0 {
@@ -184,9 +341,11 @@ fn spawn_run_task(
     running: Arc<AtomicU32>,
     secrets: Secrets,
     max_log_bytes: u64,
+    stop: CancellationToken,
 ) {
     tokio::spawn(async move {
         let _guard = RunGuard(running);
+        let ctl = RunCtl::new(stop);
         tracing::info!(
             "{worker_id}: starting job run {}, for Job {}, Scheduled for {}",
             run.id,
@@ -227,9 +386,12 @@ fn spawn_run_task(
                     if let Some(dir) = &working_dir {
                         cmd.current_dir(dir);
                     }
-                    run_subprocess(&store, worker_id, run.id, run.attempt, cmd, &env, timeout_sec, max_log_bytes)
-                        .await
-                        .map(process_outcome)
+                    run_subprocess(
+                        &store, worker_id, run.id, run.attempt, cmd, &env, timeout_sec,
+                        max_log_bytes, &ctl,
+                    )
+                    .await
+                    .map(process_outcome)
                 }
                 Err(e) => Err(e),
             },
@@ -251,6 +413,7 @@ fn spawn_run_task(
                         &env,
                         timeout_sec,
                         max_log_bytes,
+                        &ctl,
                     )
                     .await
                 }
@@ -274,6 +437,7 @@ fn spawn_run_task(
                         &env,
                         timeout_sec,
                         max_log_bytes,
+                        &ctl,
                     )
                     .await
                 }
@@ -286,7 +450,7 @@ fn spawn_run_task(
                 body,
                 timeout_sec,
             } => {
-                execute_http_request(
+                ctl.unless_stopped(execute_http_request(
                     worker_id,
                     run.id,
                     &method,
@@ -294,7 +458,7 @@ fn spawn_run_task(
                     &headers,
                     body.as_deref(),
                     timeout_sec,
-                )
+                ))
                 .await
             }
             ExecutableConfigSnapshotMeta::PgSql {
@@ -307,10 +471,10 @@ fn spawn_run_task(
                 timeout_sec,
             } => match resolve_ref(&secrets, tenant, &password_secret).await {
                 Ok(password) => {
-                    execute_pgsql_query(
+                    ctl.unless_stopped(execute_pgsql_query(
                         worker_id, run.id, &host, port, &username, &password, &database, &query,
                         timeout_sec,
-                    )
+                    ))
                     .await
                 }
                 Err(e) => Err(e),
@@ -325,15 +489,23 @@ fn spawn_run_task(
                 timeout_sec,
             } => match resolve_ref(&secrets, tenant, &password_secret).await {
                 Ok(password) => {
-                    execute_mysql_query(
+                    ctl.unless_stopped(execute_mysql_query(
                         worker_id, run.id, &host, port, &username, &password, &database, &query,
                         timeout_sec,
-                    )
+                    ))
                     .await
                 }
                 Err(e) => Err(e),
             },
         };
+
+        // Stopped because the worker is stopping: nothing is recorded. The run stays in
+        // the running state under this worker until the worker hands its runs back, which
+        // requeues it (see drain_and_release).
+        if ctl.interrupted() {
+            tracing::info!("{worker_id}: run {} stopped before it finished", run.id);
+            return Ok(());
+        }
 
         // Any execution error (incl. unimplemented runners) becomes a failed outcome,
         // so the run is finalized rather than left stuck in `running`.
@@ -527,6 +699,7 @@ async fn execute_runtime(
     env: &HashMap<String, String>,
     timeout_sec: Option<u32>,
     max_log_bytes: u64,
+    ctl: &RunCtl,
 ) -> Result<RunOutcome> {
     let (stem, ext, source, program) = match lang {
         Lang::Python => ("arbiter_runtime", "py", PYTHON_RUNTIME, "python3"),
@@ -562,7 +735,8 @@ async fn execute_runtime(
     // Env carries only the job's own variables (PYTHONPATH/NODE_PATH/...); the
     // arbiter handshake travels on argv, so we never pollute the user's env.
     let raw =
-        run_subprocess(store, worker_id, run_id, attempt, cmd, env, timeout_sec, max_log_bytes).await?;
+        run_subprocess(store, worker_id, run_id, attempt, cmd, env, timeout_sec, max_log_bytes, ctl)
+            .await?;
 
     match tokio::fs::read(&result_path).await {
         Ok(bytes) => match serde_json::from_slice::<RuntimeResult>(&bytes) {
@@ -642,6 +816,7 @@ async fn run_subprocess(
     env: &HashMap<String, String>,
     timeout_sec: Option<u32>,
     max_log_bytes: u64,
+    ctl: &RunCtl,
 ) -> Result<CommandRunOutput> {
     for (k, v) in env {
         cmd.env(k, v);
@@ -649,7 +824,8 @@ async fn run_subprocess(
 
     // The child leads a process group of its own, so that a timeout can kill it together
     // with everything it started (see kill_process_tree). A side effect: an interrupt typed
-    // at the node's terminal no longer reaches the child directly.
+    // at the node's terminal no longer reaches the child directly. The node receives it and
+    // decides what happens to its runs (see drain_and_release).
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -697,32 +873,41 @@ async fn run_subprocess(
         })
     };
 
-    let mut timed_out = false;
-    let exit_code = match timeout_sec {
-        Some(secs) if secs > 0 => {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(secs as u64),
-                child.wait(),
-            )
-            .await
-            {
-                Ok(res) => res
-                    .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?
-                    .code()
-                    .unwrap_or(-1),
-                Err(_) => {
-                    kill_process_tree(&mut child).await;
-                    timed_out = true;
-                    -1
-                }
-            }
+    // The child ends on its own, runs past its timeout, or is in the way of the worker
+    // stopping. In the last two cases it is killed together with everything it started.
+    enum Ended {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        TimedOut,
+        Stopped,
+    }
+    let limit = timeout_sec.filter(|secs| *secs > 0);
+    let past_limit = async {
+        match limit {
+            Some(secs) => tokio::time::sleep(std::time::Duration::from_secs(secs as u64)).await,
+            None => std::future::pending().await,
         }
-        _ => child
-            .wait()
-            .await
+    };
+    let ended = tokio::select! {
+        status = child.wait() => Ended::Exited(status),
+        _ = past_limit => Ended::TimedOut,
+        _ = ctl.stop.cancelled() => Ended::Stopped,
+    };
+    let timed_out = matches!(ended, Ended::TimedOut);
+    let killed = !matches!(ended, Ended::Exited(_));
+    let exit_code = match ended {
+        Ended::Exited(status) => status
             .map_err(|e| ArbiterError::ExecutionError(e.to_string()))?
             .code()
             .unwrap_or(-1),
+        Ended::TimedOut => {
+            kill_process_tree(&mut child).await;
+            -1
+        }
+        Ended::Stopped => {
+            ctl.interrupted.store(true, Ordering::Relaxed);
+            kill_process_tree(&mut child).await;
+            -1
+        }
     };
 
     // Drain readers to EOF (pipes close on child exit), then signal a final flush and wait for
@@ -733,7 +918,7 @@ async fn run_subprocess(
         let _ = out_reader.await;
         let _ = err_reader.await;
     };
-    if timed_out {
+    if killed {
         // The pipes close once every process holding them is gone. If something survived
         // the kill it would keep them open, and waiting for EOF would hold the run past
         // its timeout, so after a kill the wait is bounded and the readers are dropped.
@@ -777,7 +962,8 @@ const OUTPUT_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 /// How long to keep reading a killed child's output before giving up on its pipes.
 const KILL_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Kills a timed-out child and everything it started.
+/// Kills a child and everything it started: one that ran past its timeout, or one still
+/// running when the worker has to stop.
 ///
 /// Killing only the child is not enough for a shell command: `sh -c "a; b"` runs `a` as a
 /// child of the shell, and killing the shell leaves `a` running with the output pipes still

@@ -48,6 +48,11 @@ services:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
+    # On `docker compose stop` the worker waits for its runs in progress before it exits
+    # (ARBITER_WORKER_SHUTDOWN_GRACE_SECS, default 30). Docker kills a container that
+    # takes longer than this to stop, 10 seconds unless told otherwise, so it has to be
+    # longer than the worker's wait.
+    stop_grace_period: 40s
     depends_on:
       - postgres
     environment:
