@@ -1,5 +1,6 @@
 use arbiter_config::NodeConfig;
 use arbiter_core::{ArbiterError, Clock, SecretAdmin, SecretResolver, SystemClock, WorkerStore};
+use arbiter_core::{NODE_REPORT_SECS, NodeInfo, NodeStore};
 use arbiter_core::{Result, RuntimeDefaults, RuntimeSettings, SchedulerConfig, WorkerConfig};
 use arbiter_scheduler::run_scheduler_loop;
 use arbiter_store_pg::PgStore;
@@ -35,21 +36,46 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = NodeConfig::try_load()?;
 
-    let store = Arc::new(PgStore::new(&cfg.database.url).await?);
-
     let hostname_str = hostname::get()
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
 
-    let (identity, mut lock) = load_or_register_identity(
+    // The node's id comes from its identity file, which needs no database. It is wanted
+    // before the database is touched: a node that has to hold a migration back says who
+    // it is while it waits (PgStore::start).
+    let (mut lock, identity_path, known_id) =
+        open_identity_file(cfg.node.allow_multi_id, &cfg.node.data_dir).await?;
+    let first_id = known_id.unwrap_or_else(Uuid::new_v4);
+    let mut me = NodeInfo {
+        id: first_id,
+        display_name: uuid_readable_rs::generate_from(first_id),
+        hostname: hostname_str.clone(),
+        roles: role_names(&cfg.roles),
+        build: env!("CARGO_PKG_VERSION").to_string(),
+    };
+
+    let store = Arc::new(PgStore::start(&cfg.database.url, &me).await?);
+
+    let identity = register_identity(
         store.as_ref(),
+        known_id,
+        first_id,
+        identity_path,
         &hostname_str,
         env!("CARGO_PKG_VERSION"),
-        cfg.node.allow_multi_id,
-        &cfg.node.data_dir,
     )
     .await?;
+
+    // The id on file can turn out to be unknown to the database, and is then replaced.
+    // The entry made under it while starting is taken out again.
+    if identity.id != first_id {
+        store.mark_node_stopped(first_id).await?;
+    }
+    me.id = identity.id;
+    me.display_name = identity.display_name.clone();
+    store.report_node(&me).await?;
+    let reporter = tokio::spawn(report_node_loop(store.clone(), me.clone()));
 
     // Hold guard for whole process
     let _guard = lock.try_write().expect("failed to lock identity file");
@@ -258,8 +284,68 @@ async fn main() -> anyhow::Result<()> {
     if tokio::time::timeout(API_STOP_WAIT, &mut api).await.is_err() {
         tracing::debug!("open connections did not end in {API_STOP_WAIT:?}; closing them");
     }
+
+    // Off the record, so that a newer node waiting for this one to stop can go ahead at
+    // once instead of when the last report has aged.
+    reporter.abort();
+    if let Err(e) = store.mark_node_stopped(me.id).await {
+        tracing::warn!("could not record that this node stopped: {e}");
+    }
     tracing::info!("{worker_id}: node stopped");
     Ok(())
+}
+
+fn role_names(roles: &arbiter_config::RolesConfig) -> String {
+    let mut names = Vec::new();
+    if roles.api {
+        names.push("api");
+    }
+    if roles.scheduler {
+        names.push("scheduler");
+    }
+    if roles.worker {
+        names.push("worker");
+    }
+    names.join(",")
+}
+
+/// Keeps the node on record as running, and says in the log when a node of a newer
+/// build is waiting for older ones to stop.
+///
+/// That node cannot serve its own interface while it waits, so the nodes in its way are
+/// the ones that have to pass the word on. This is one of two places they do (the other
+/// is the interface, through `GET /nodes`).
+async fn report_node_loop(store: Arc<PgStore>, me: NodeInfo) {
+    let mut said: Vec<(Uuid, u32)> = Vec::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(NODE_REPORT_SECS)).await;
+        if let Err(e) = store.report_node(&me).await {
+            tracing::warn!("could not report to the node registry: {e}");
+            continue;
+        }
+        let Ok(nodes) = store.list_nodes().await else { continue };
+        let mine = nodes.iter().find(|n| n.id == me.id).map(|n| n.schema_version).unwrap_or(0);
+        let waiting: Vec<(Uuid, u32)> = nodes
+            .iter()
+            .filter(|n| n.live)
+            .filter_map(|n| n.waiting_migration.map(|v| (n.id, v)))
+            .collect();
+        // Said when the picture changes, not on every pass.
+        if waiting != said {
+            for node in nodes.iter().filter(|n| n.live && n.waiting_migration.is_some()) {
+                let wants = node.waiting_migration.unwrap_or(0);
+                tracing::warn!(
+                    "node '{}' on {} runs a newer build and is waiting to upgrade the database \
+                     (schema migration {wants}). It starts once the nodes of an older build have \
+                     stopped{}",
+                    node.display_name,
+                    node.hostname,
+                    if mine < wants { ", and this node is one of them." } else { "." }
+                );
+            }
+            said = waiting;
+        }
+    }
 }
 
 /// How long the notification sender gets to finish the requests it has in flight. A
@@ -356,13 +442,12 @@ async fn load_or_join_kek(
     ))
 }
 
-async fn load_or_register_identity(
-    store: &PgStore,
-    hostname: &str,
-    version: &str,
+/// Opens and locks the node's identity file, and reads the id it holds, if any. Needs no
+/// database.
+async fn open_identity_file(
     allow_multi: bool,
     data_dir: &str,
-) -> Result<(WorkerIdentity, RwLock<File>)> {
+) -> Result<(RwLock<File>, PathBuf, Option<Uuid>)> {
     let (lock, path) = if allow_multi {
         acquire_identity_file(data_dir)
             .await
@@ -393,13 +478,25 @@ async fn load_or_register_identity(
         (lock, path)
     };
 
-    // Try read existing UUID
-    let uuid_opt = tokio::fs::read_to_string(&path)
+    let known_id = tokio::fs::read_to_string(&path)
         .await
         .ok()
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    Ok((lock, path, known_id))
+}
 
-    if let Some(id) = uuid_opt {
+/// Settles the node's identity with the database: the id on file if the database knows
+/// it, a new one otherwise. `fresh_id` is the id to use for a node that had none on file,
+/// chosen by the caller, who has already used it to announce the node.
+async fn register_identity(
+    store: &PgStore,
+    known_id: Option<Uuid>,
+    fresh_id: Uuid,
+    path: PathBuf,
+    hostname: &str,
+    version: &str,
+) -> Result<WorkerIdentity> {
+    if let Some(id) = known_id {
         if let Some((display_name, _)) = store.lookup_by_id(id).await? {
             let restart_count = store.incr_restart_count(id, version).await?;
 
@@ -411,15 +508,12 @@ async fn load_or_register_identity(
                 path.display()
             );
 
-            return Ok((
-                WorkerIdentity {
-                    id,
-                    display_name,
-                    restart_count,
-                    file_path: path,
-                },
-                lock,
-            ));
+            return Ok(WorkerIdentity {
+                id,
+                display_name,
+                restart_count,
+                file_path: path,
+            });
         }
 
         tracing::warn!(
@@ -428,8 +522,8 @@ async fn load_or_register_identity(
         );
     }
 
-    // New identity case
-    let id = Uuid::new_v4();
+    // New identity case: no id on file, or one the database does not know.
+    let id = if known_id.is_none() { fresh_id } else { Uuid::new_v4() };
     let display_name = uuid_readable_rs::generate_from(id);
     let restart_count = 1;
 
@@ -447,15 +541,12 @@ async fn load_or_register_identity(
         path.display()
     );
 
-    Ok((
-        WorkerIdentity {
-            id,
-            display_name,
-            restart_count,
-            file_path: path,
-        },
-        lock,
-    ))
+    Ok(WorkerIdentity {
+        id,
+        display_name,
+        restart_count,
+        file_path: path,
+    })
 }
 
 async fn persist_uuid_to_file(id: Uuid, path: &Path) -> std::io::Result<()> {
