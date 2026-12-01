@@ -140,14 +140,14 @@ pub async fn run_worker_loop(
         // Claim + spawn due runs up to capacity. The output cap is read live per tick.
         let max_log_bytes = settings.max_log_bytes();
         if let Err(e) =
-            claim_and_spawn(store.clone(), &cfg, &running, &secrets, max_log_bytes, &shutdown.now)
+            claim_and_spawn(store.clone(), &cfg, &running, &secrets, max_log_bytes, &shutdown)
                 .await
         {
             tracing::error!("{}: worker_tick error: {e:?}", cfg.worker_id);
         }
 
-        // Sleep until the next run is due (so cron stays on time without polling), capped
-        // by the idle backstop, and wake immediately on a run notification. At capacity we
+        // Sleep until the next run can be claimed (when it is due, or its job's lead before
+        // that), so cron stays on time without polling, capped by the idle backstop, and wake immediately on a run notification. At capacity we
         // recheck on a short floor since a finishing task frees a slot with no signal.
         let available = cfg.capacity.saturating_sub(running.load(Ordering::Relaxed));
         let floor = std::time::Duration::from_millis(cfg.tick_interval_ms.max(1));
@@ -285,8 +285,8 @@ fn worker_next_wake(
     wake.max(now)
 }
 
-/// One claim pass for a worker that is not being stopped: claims due runs up to the free
-/// capacity and starts them.
+/// One claim pass for a worker that is not being stopped: claims runs up to the free
+/// capacity and starts them, or holds the ones claimed ahead until their time.
 pub async fn worker_tick(
     store: Arc<dyn Store + Sync + Send>,
     cfg: &WorkerConfig,
@@ -294,18 +294,20 @@ pub async fn worker_tick(
     secrets: &Secrets,
     max_log_bytes: u64,
 ) -> Result<()> {
-    claim_and_spawn(store, cfg, running, secrets, max_log_bytes, &CancellationToken::new()).await
+    claim_and_spawn(store, cfg, running, secrets, max_log_bytes, &Shutdown::default()).await
 }
 
-/// Claims due runs up to the free capacity and starts them. `stop_runs` is the signal the
-/// started runs watch to stop without finishing (`Shutdown::now`).
+/// Claims runs up to the free capacity and gives each a task. A run that is due starts at
+/// once. One claimed ahead of its time (armed) takes a place just the same: its task
+/// prepares it and starts it when the time comes. The tasks watch `shutdown` to give an
+/// armed run back, or to stop a started one without finishing.
 async fn claim_and_spawn(
     store: Arc<dyn Store + Sync + Send>,
     cfg: &WorkerConfig,
     running: &Arc<AtomicU32>,
     secrets: &Secrets,
     max_log_bytes: u64,
-    stop_runs: &CancellationToken,
+    shutdown: &Shutdown,
 ) -> Result<()> {
     let available = cfg.capacity.saturating_sub(running.load(Ordering::Relaxed));
     if available == 0 {
@@ -326,7 +328,7 @@ async fn claim_and_spawn(
             running.clone(),
             secrets.clone(),
             max_log_bytes,
-            stop_runs.clone(),
+            shutdown.clone(),
         );
     }
 
@@ -344,19 +346,22 @@ fn spawn_run_task(
     running: Arc<AtomicU32>,
     secrets: Secrets,
     max_log_bytes: u64,
-    stop: CancellationToken,
+    shutdown: Shutdown,
 ) {
     tokio::spawn(async move {
         let _guard = RunGuard(running);
-        let ctl = RunCtl::new(stop);
-        tracing::info!(
-            "{worker_id}: starting job run {}, for Job {}, Scheduled for {}",
-            run.id,
-            run.job_id,
-            run.scheduled_for
-        );
+        let ctl = RunCtl::new(shutdown.now.clone());
+        let armed = matches!(run.state, JobRunState::Armed);
+        if !armed {
+            tracing::info!(
+                "{worker_id}: starting job run {}, for Job {}, Scheduled for {}",
+                run.id,
+                run.job_id,
+                run.scheduled_for
+            );
+        }
 
-        let snapshot = match run.snapshot {
+        let snapshot = match run.snapshot.clone() {
             Some(snap) => snap,
             None => {
                 return store
@@ -377,129 +382,31 @@ fn spawn_run_task(
         // The run's tenant scopes any secret references it resolves (I7).
         let tenant = store.job_tenant(run.job_id).await.unwrap_or(None);
 
-        let run_output: Result<RunOutcome> = match snapshot.meta {
-            ExecutableConfigSnapshotMeta::Shell {
-                command,
-                working_dir,
-                timeout_sec,
-                env,
-            } => match resolve_env(&env, &secrets, tenant).await {
-                Ok(env) => {
-                    let mut cmd = build_shell_command(&command);
-                    if let Some(dir) = &working_dir {
-                        cmd.current_dir(dir);
-                    }
-                    run_subprocess(
-                        &store, worker_id, run.id, run.attempt, cmd, &env, timeout_sec,
-                        max_log_bytes, &ctl,
-                    )
-                    .await
-                    .map(process_outcome)
-                }
-                Err(e) => Err(e),
-            },
-            ExecutableConfigSnapshotMeta::Python {
-                module,
-                class_name,
-                timeout_sec,
-                env,
-            } => match resolve_env(&env, &secrets, tenant).await {
-                Ok(env) => {
-                    execute_runtime(
-                        &store,
-                        worker_id,
-                        run.id,
-                        run.attempt,
-                        Lang::Python,
-                        &module,
-                        &class_name,
-                        &env,
-                        timeout_sec,
-                        max_log_bytes,
-                        &ctl,
-                    )
-                    .await
-                }
-                Err(e) => Err(e),
-            },
-            ExecutableConfigSnapshotMeta::Node {
-                module,
-                function_name,
-                timeout_sec,
-                env,
-            } => match resolve_env(&env, &secrets, tenant).await {
-                Ok(env) => {
-                    execute_runtime(
-                        &store,
-                        worker_id,
-                        run.id,
-                        run.attempt,
-                        Lang::Node,
-                        &module,
-                        &function_name,
-                        &env,
-                        timeout_sec,
-                        max_log_bytes,
-                        &ctl,
-                    )
-                    .await
-                }
-                Err(e) => Err(e),
-            },
-            ExecutableConfigSnapshotMeta::Http {
-                method,
-                url,
-                headers,
-                body,
-                timeout_sec,
-            } => {
-                ctl.unless_stopped(execute_http_request(
-                    worker_id,
-                    run.id,
-                    &method,
-                    &url,
-                    &headers,
-                    body.as_deref(),
-                    timeout_sec,
-                ))
-                .await
+        // Everything that can be looked up before the work itself. For a run claimed
+        // ahead this happens before its time, so that less is left to do at that time.
+        let mut plan = prepare(&snapshot.meta, &secrets, tenant).await;
+
+        if armed {
+            if let Held::NotStarted = hold_until_due(&store, worker_id, &run, &shutdown).await {
+                return Ok(());
             }
-            ExecutableConfigSnapshotMeta::PgSql {
-                host,
-                port,
-                username,
-                password_secret,
-                database,
-                query,
-                timeout_sec,
-            } => match resolve_ref(&secrets, tenant, &password_secret).await {
-                Ok(password) => {
-                    ctl.unless_stopped(execute_pgsql_query(
-                        worker_id, run.id, &host, port, &username, &password, &database, &query,
-                        timeout_sec,
-                    ))
-                    .await
-                }
-                Err(e) => Err(e),
-            },
-            ExecutableConfigSnapshotMeta::MySql {
-                host,
-                port,
-                username,
-                password_secret,
-                database,
-                query,
-                timeout_sec,
-            } => match resolve_ref(&secrets, tenant, &password_secret).await {
-                Ok(password) => {
-                    ctl.unless_stopped(execute_mysql_query(
-                        worker_id, run.id, &host, port, &username, &password, &database, &query,
-                        timeout_sec,
-                    ))
-                    .await
-                }
-                Err(e) => Err(e),
-            },
+            tracing::info!(
+                "{worker_id}: starting job run {}, for Job {}, Scheduled for {}, prepared ahead",
+                run.id,
+                run.job_id,
+                run.scheduled_for
+            );
+            // A preparation that failed ahead of time gets the try it would have had
+            // without the head start: what it lacked, such as a secret, may exist by now.
+            // Claiming a run early must not fail one that would have worked.
+            if plan.is_err() {
+                plan = prepare(&snapshot.meta, &secrets, tenant).await;
+            }
+        }
+
+        let run_output: Result<RunOutcome> = match plan {
+            Ok(plan) => execute(plan, &store, worker_id, &run, max_log_bytes, &ctl).await,
+            Err(e) => Err(e),
         };
 
         // Stopped because the worker is stopping: nothing is recorded. The run stays in
@@ -559,6 +466,278 @@ fn spawn_run_task(
             }
         }
     });
+}
+
+/// A run's configuration with the values behind its secret references looked up: what is
+/// left is the work itself.
+enum Plan {
+    Shell {
+        command: String,
+        working_dir: Option<String>,
+        timeout_sec: Option<u32>,
+        env: HashMap<String, String>,
+    },
+    Runtime {
+        lang: Lang,
+        module: String,
+        entry: String,
+        timeout_sec: Option<u32>,
+        env: HashMap<String, String>,
+    },
+    Http {
+        method: String,
+        url: String,
+        headers: HashMap<String, String>,
+        body: Option<String>,
+        timeout_sec: Option<u32>,
+    },
+    PgSql {
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        database: String,
+        query: String,
+        timeout_sec: Option<u32>,
+    },
+    MySql {
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        database: String,
+        query: String,
+        timeout_sec: Option<u32>,
+    },
+}
+
+/// Turns a configuration snapshot into a [`Plan`]: resolves the secret references in the
+/// environment and the database password. Starts nothing.
+async fn prepare(
+    meta: &ExecutableConfigSnapshotMeta,
+    secrets: &Secrets,
+    tenant: Option<Uuid>,
+) -> Result<Plan> {
+    Ok(match meta {
+        ExecutableConfigSnapshotMeta::Shell { command, working_dir, timeout_sec, env } => {
+            Plan::Shell {
+                command: command.clone(),
+                working_dir: working_dir.clone(),
+                timeout_sec: *timeout_sec,
+                env: resolve_env(env, secrets, tenant).await?,
+            }
+        }
+        ExecutableConfigSnapshotMeta::Python { module, class_name, timeout_sec, env } => {
+            Plan::Runtime {
+                lang: Lang::Python,
+                module: module.clone(),
+                entry: class_name.clone(),
+                timeout_sec: *timeout_sec,
+                env: resolve_env(env, secrets, tenant).await?,
+            }
+        }
+        ExecutableConfigSnapshotMeta::Node { module, function_name, timeout_sec, env } => {
+            Plan::Runtime {
+                lang: Lang::Node,
+                module: module.clone(),
+                entry: function_name.clone(),
+                timeout_sec: *timeout_sec,
+                env: resolve_env(env, secrets, tenant).await?,
+            }
+        }
+        ExecutableConfigSnapshotMeta::Http { method, url, headers, body, timeout_sec } => {
+            Plan::Http {
+                method: method.clone(),
+                url: url.clone(),
+                headers: headers.clone(),
+                body: body.clone(),
+                timeout_sec: *timeout_sec,
+            }
+        }
+        ExecutableConfigSnapshotMeta::PgSql {
+            host,
+            port,
+            username,
+            password_secret,
+            database,
+            query,
+            timeout_sec,
+        } => Plan::PgSql {
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            password: resolve_ref(secrets, tenant, password_secret).await?,
+            database: database.clone(),
+            query: query.clone(),
+            timeout_sec: *timeout_sec,
+        },
+        ExecutableConfigSnapshotMeta::MySql {
+            host,
+            port,
+            username,
+            password_secret,
+            database,
+            query,
+            timeout_sec,
+        } => Plan::MySql {
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            password: resolve_ref(secrets, tenant, password_secret).await?,
+            database: database.clone(),
+            query: query.clone(),
+            timeout_sec: *timeout_sec,
+        },
+    })
+}
+
+/// Does the work of a run from its [`Plan`].
+async fn execute(
+    plan: Plan,
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run: &JobRun,
+    max_log_bytes: u64,
+    ctl: &RunCtl,
+) -> Result<RunOutcome> {
+    match plan {
+        Plan::Shell { command, working_dir, timeout_sec, env } => {
+            let mut cmd = build_shell_command(&command);
+            if let Some(dir) = &working_dir {
+                cmd.current_dir(dir);
+            }
+            run_subprocess(
+                store, worker_id, run.id, run.attempt, cmd, &env, timeout_sec, max_log_bytes, ctl,
+            )
+            .await
+            .map(process_outcome)
+        }
+        Plan::Runtime { lang, module, entry, timeout_sec, env } => {
+            execute_runtime(
+                store,
+                worker_id,
+                run.id,
+                run.attempt,
+                lang,
+                &module,
+                &entry,
+                &env,
+                timeout_sec,
+                max_log_bytes,
+                ctl,
+            )
+            .await
+        }
+        Plan::Http { method, url, headers, body, timeout_sec } => {
+            ctl.unless_stopped(execute_http_request(
+                worker_id,
+                run.id,
+                &method,
+                &url,
+                &headers,
+                body.as_deref(),
+                timeout_sec,
+            ))
+            .await
+        }
+        Plan::PgSql { host, port, username, password, database, query, timeout_sec } => {
+            ctl.unless_stopped(execute_pgsql_query(
+                worker_id, run.id, &host, port, &username, &password, &database, &query,
+                timeout_sec,
+            ))
+            .await
+        }
+        Plan::MySql { host, port, username, password, database, query, timeout_sec } => {
+            ctl.unless_stopped(execute_mysql_query(
+                worker_id, run.id, &host, port, &username, &password, &database, &query,
+                timeout_sec,
+            ))
+            .await
+        }
+    }
+}
+
+/// How the wait of an armed run ended.
+enum Held {
+    /// Its time has come and the store has made it running: do the work.
+    Start,
+    /// It is not this worker's to start any more. Nothing is recorded for it here.
+    NotStarted,
+}
+
+/// Holds a run that was claimed ahead of its time until that time, then asks the store to
+/// make it running.
+///
+/// The store has the last word, at the cost of one round trip at the moment of starting:
+/// a run cancelled while it was armed, deleted with its job, or taken back because this
+/// worker was thought dead must not start here. The time is read from this node's clock.
+///
+/// A worker that is told to stop gives the run back at once instead of starting it, so
+/// that another worker can still start it on time.
+async fn hold_until_due(
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run: &JobRun,
+    shutdown: &Shutdown,
+) -> Held {
+    let wait = (run.scheduled_for - Utc::now()).to_std().unwrap_or_default();
+    tracing::info!(
+        "{worker_id}: armed job run {}, for Job {}, due in {:.1}s",
+        run.id,
+        run.job_id,
+        wait.as_secs_f64()
+    );
+    tokio::select! {
+        _ = tokio::time::sleep(wait) => {}
+        _ = shutdown.drain.cancelled() => return give_back(store, worker_id, run).await,
+        _ = shutdown.now.cancelled() => return give_back(store, worker_id, run).await,
+    }
+
+    let mut retry_in = std::time::Duration::from_millis(200);
+    loop {
+        match store.start_armed_run(run.id, worker_id).await {
+            Ok(true) => return Held::Start,
+            Ok(false) => {
+                // Still armed only if its job was disabled; then it goes back to the queue.
+                let requeued = store.unarm_run(run.id, worker_id).await.unwrap_or(false);
+                tracing::info!(
+                    "{worker_id}: armed run {} is not started: {}",
+                    run.id,
+                    if requeued {
+                        "its job is disabled, back in the queue"
+                    } else {
+                        "cancelled or taken back meanwhile"
+                    }
+                );
+                return Held::NotStarted;
+            }
+            // Without an answer the run is neither started nor dropped: it would stay
+            // armed under a worker that is alive, where nothing takes it back.
+            Err(e) => {
+                tracing::error!("{worker_id}: could not start armed run {}: {e:?}", run.id);
+                tokio::select! {
+                    _ = tokio::time::sleep(retry_in) => {}
+                    _ = shutdown.drain.cancelled() => return give_back(store, worker_id, run).await,
+                }
+                retry_in = (retry_in * 2).min(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+/// Puts an armed run back in the queue because this worker will not be starting it.
+async fn give_back(
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run: &JobRun,
+) -> Held {
+    match store.unarm_run(run.id, worker_id).await {
+        Ok(true) => tracing::info!("{worker_id}: gave armed run {} back to the queue", run.id),
+        Ok(false) => {}
+        // Covered by the hand-back of all the worker's runs when it stops.
+        Err(e) => tracing::error!("{worker_id}: could not give armed run {} back: {e:?}", run.id),
+    }
+    Held::NotStarted
 }
 
 /// The raw streams + exit code from a spawned process (the universal denominator).
@@ -804,8 +983,7 @@ fn synthesize_runtime_result(res: RuntimeResult, raw: CommandRunOutput) -> RunOu
 // TODO: such as ssh config, pg/mysql etc, docker, kubernetes, etc.
 // TODO: config setups are separate and can be shared between jobs, also tested on the UI side, as test connecting to db for a db job config, etc.
 // TODO: This can conveniently cover real world use cases like running DB backups, calling webhooks, running remote jobs etc.
-// TODO: Optionally "preload" runners/setup before running jobs a tiny bit before the actual run time, e.g. docker images, ssh connections, db connections, authentication steps, etc.
-// TODO: Potentially start by grabbing jobs a few seconds earlier than scheduled time to allow preloading/setup time. And wait until scheduled time to actually run the job.
+// TODO: "preload" runners/setup while a run is armed, e.g. docker images, ssh connections, db connections, authentication steps, etc. (Runs are claimed ahead of their time and held until it, see hold_until_due; what is prepared so far is the secret lookups.)
 /// Spawn a prepared subprocess command, apply the job env, optionally enforce a
 /// timeout, and capture stdout/stderr into a `CommandRunOutput`. Shared by the
 /// shell, python, and node runners so they map onto the same success/failure path.
