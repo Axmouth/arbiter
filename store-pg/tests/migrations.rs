@@ -5,8 +5,15 @@
 //! Uses `ARBITER_TEST_DATABASE_URL` when set and a throwaway container otherwise, and
 //! creates a database of its own for each test.
 
+use std::borrow::Cow;
+use std::time::Duration;
+
+use arbiter_core::{ALLOW_MIGRATION_SETTING, NodeInfo, NodeStore};
 use arbiter_store_pg::PgStore;
-use arbiter_store_pg::migrate::MIGRATIONS;
+use arbiter_store_pg::migrate::{
+    self, Held, MIGRATIONS, NOTES, Note, OlderNodes, Plan, migrate_once, migrate_when_clear,
+};
+use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::{Connection, PgConnection};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -206,4 +213,250 @@ async fn a_database_older_than_the_first_release_is_refused_and_left_as_it_was()
     .await;
     assert_eq!(created, 0);
     assert_eq!(one_number(&url, "SELECT COUNT(*) FROM _sqlx_migrations").await, 0);
+}
+
+// ---- nodes of an older build ----
+//
+// A later build is stood in for by the build's own migrations with more added after
+// them. The node of the "older build" is one that knows only the built-in ones.
+
+/// The migrations of a later build: the built-in ones, then `extra` as (description,
+/// what older nodes can do), each creating a table named after its description.
+struct LaterBuild {
+    migrator: Migrator,
+    notes: Vec<Note>,
+}
+
+impl LaterBuild {
+    fn with(extra: &[(&'static str, OlderNodes)]) -> Self {
+        let mut migrations: Vec<Migration> = MIGRATIONS.iter().cloned().collect();
+        let mut notes: Vec<Note> = NOTES.to_vec();
+        for (name, older_nodes) in extra {
+            let version = migrations.len() as i64 + 1;
+            migrations.push(Migration::new(
+                version,
+                Cow::Borrowed(*name),
+                MigrationType::Simple,
+                Cow::Owned(format!("CREATE TABLE {name} (id INT)")),
+                false,
+            ));
+            notes.push(Note { version, checksum: Cow::Borrowed(""), older_nodes: *older_nodes });
+        }
+        LaterBuild {
+            migrator: Migrator { migrations: Cow::Owned(migrations), ..Migrator::DEFAULT },
+            notes,
+        }
+    }
+
+    fn plan(&self) -> Plan<'_> {
+        Plan { migrator: &self.migrator, notes: &self.notes }
+    }
+}
+
+fn node(name: &str) -> NodeInfo {
+    NodeInfo {
+        id: Uuid::new_v4(),
+        display_name: name.to_string(),
+        hostname: format!("{name}-host"),
+        roles: "api,scheduler,worker".to_string(),
+        build: "test".to_string(),
+    }
+}
+
+/// A database with a node of the current build running on it. Returns the URL and the node.
+async fn db_with_running_node(name: &str) -> (String, NodeInfo) {
+    let url = empty_db().await;
+    let old = node(name);
+    assert_eq!(migrate_once(&url, Plan::built_in(), Some(&old)).await.expect("start"), None);
+    (url, old)
+}
+
+async fn table_exists(url: &str, table: &str) -> bool {
+    one_number(url, &format!("SELECT COUNT(*) FROM pg_tables WHERE tablename = '{table}'")).await == 1
+}
+
+fn held(outcome: Option<Held>) -> Held {
+    outcome.expect("the migration is held back")
+}
+
+#[tokio::test]
+async fn a_migration_older_nodes_cannot_live_with_waits_until_they_have_stopped() {
+    let (url, old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let new = node("new");
+
+    let waiting = held(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"));
+    assert_eq!((waiting.version, waiting.name.as_str()), (later.plan().newest(), "breaking_change"));
+    assert_eq!(waiting.by.len(), 1);
+    assert_eq!(waiting.by[0].display_name, "old");
+    assert_eq!(waiting.by[0].schema_version, Some(Plan::built_in().newest()));
+    assert!(!table_exists(&url, "breaking_change").await, "nothing was changed under the old node");
+
+    // The waiting node is on record, so the old one can show who waits and for what.
+    let store = PgStore::new(&url).await.expect("the old build still connects");
+    let nodes = store.list_nodes().await.expect("list_nodes");
+    let me = nodes.iter().find(|n| n.id == new.id).expect("the waiting node is on record");
+    assert_eq!(me.waiting_migration, Some(waiting.version as u32));
+    assert_eq!(me.schema_version, waiting.version as u32);
+    assert!(me.live);
+    let it = nodes.iter().find(|n| n.id == old.id).expect("the old node");
+    assert_eq!((it.waiting_migration, it.live), (None, true));
+
+    // Still held on the next try, then the old node stops.
+    assert!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass").is_some());
+    store.mark_node_stopped(old.id).await.expect("mark_node_stopped");
+    assert_eq!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"), None);
+    assert!(table_exists(&url, "breaking_change").await);
+
+    // The database is the later build's now: the old build no longer reads the registry.
+    let mut conn = PgConnection::connect(&url).await.expect("connect");
+    let (waiting_migration,): (Option<i64>,) =
+        sqlx::query_as("SELECT waiting_migration FROM nodes WHERE id = $1")
+            .bind(new.id)
+            .fetch_one(&mut conn)
+            .await
+            .expect("the new node's entry");
+    assert_eq!(waiting_migration, None, "it is up, not waiting");
+}
+
+#[tokio::test]
+async fn a_migration_older_nodes_can_live_with_is_applied_at_once() {
+    let (url, _old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("added_table", OlderNodes::CanStay)]);
+    assert_eq!(migrate_once(&url, later.plan(), Some(&node("new"))).await.expect("pass"), None);
+    assert!(table_exists(&url, "added_table").await);
+}
+
+#[tokio::test]
+async fn what_comes_before_a_held_migration_is_applied_and_what_comes_after_is_not() {
+    let (url, _old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[
+        ("first_addition", OlderNodes::CanStay),
+        ("breaking_change", OlderNodes::MustStop),
+        ("later_addition", OlderNodes::CanStay),
+    ]);
+    let waiting = held(migrate_once(&url, later.plan(), Some(&node("new"))).await.expect("pass"));
+    assert_eq!(waiting.name, "breaking_change");
+    assert!(table_exists(&url, "first_addition").await);
+    assert!(!table_exists(&url, "breaking_change").await);
+    assert!(!table_exists(&url, "later_addition").await, "it may build on the one held back");
+}
+
+#[tokio::test]
+async fn a_node_that_stopped_reporting_is_out_of_the_way() {
+    let (url, old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let new = node("new");
+    assert!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass").is_some());
+
+    // Killed, not stopped: it says nothing, and its last report ages.
+    run_sql(&url, &format!("UPDATE nodes SET last_seen = now() - interval '5 minutes' WHERE id = '{}'", old.id)).await;
+    assert_eq!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"), None);
+}
+
+#[tokio::test]
+async fn an_admin_can_allow_the_migration_over_running_nodes() {
+    let (url, _old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let new = node("new");
+    let version = later.plan().newest();
+    let allow = |v: i64| {
+        format!(
+            "INSERT INTO settings (key, value) VALUES ('{ALLOW_MIGRATION_SETTING}', '{v}')
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        )
+    };
+
+    // Allowing another migration is not allowing this one.
+    run_sql(&url, &allow(version + 1)).await;
+    assert!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass").is_some());
+
+    run_sql(&url, &allow(version)).await;
+    assert_eq!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"), None);
+    assert!(table_exists(&url, "breaking_change").await);
+    let left = one_number(&url, &format!("SELECT COUNT(*) FROM settings WHERE key = '{ALLOW_MIGRATION_SETTING}'")).await;
+    assert_eq!(left, 0, "the allowance is used up");
+}
+
+#[tokio::test]
+async fn a_worker_of_a_build_without_the_registry_is_in_the_way() {
+    let url = empty_db().await;
+    PgStore::new(&url).await.expect("schema");
+    // What such a build leaves: a worker that reports, and no entry among the nodes.
+    run_sql(
+        &url,
+        &format!(
+            "INSERT INTO workers (id, display_name, hostname, last_seen, capacity, version)
+             VALUES ('{}', 'ancient', 'ancient-host', now(), 4, '0.1.0')",
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let new = node("new");
+    let waiting = held(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"));
+    assert_eq!(waiting.by.len(), 1);
+    assert_eq!((waiting.by[0].display_name.as_str(), waiting.by[0].schema_version), ("ancient", None));
+
+    run_sql(&url, "UPDATE workers SET last_seen = now() - interval '5 minutes'").await;
+    assert_eq!(migrate_once(&url, later.plan(), Some(&new)).await.expect("pass"), None);
+}
+
+#[tokio::test]
+async fn nodes_of_the_newer_build_do_not_hold_each_other_back() {
+    let (url, old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let (first, second) = (node("new-1"), node("new-2"));
+
+    held(migrate_once(&url, later.plan(), Some(&first)).await.expect("pass"));
+    let waiting = held(migrate_once(&url, later.plan(), Some(&second)).await.expect("pass"));
+    let names: Vec<&str> = waiting.by.iter().map(|n| n.display_name.as_str()).collect();
+    assert_eq!(names, ["old"], "the other waiting node is not in the way");
+
+    run_sql(&url, &format!("UPDATE nodes SET stopped_at = now() WHERE id = '{}'", old.id)).await;
+    assert_eq!(migrate_once(&url, later.plan(), Some(&second)).await.expect("pass"), None);
+    assert_eq!(migrate_once(&url, later.plan(), Some(&first)).await.expect("pass"), None);
+}
+
+#[tokio::test]
+async fn without_a_node_to_wait_for_everything_is_applied() {
+    // What tests and tools get through PgStore::new.
+    let (url, _old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    assert_eq!(migrate_once(&url, later.plan(), None).await.expect("pass"), None);
+    assert!(table_exists(&url, "breaking_change").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starting_node_waits_and_goes_ahead_when_the_way_is_clear() {
+    let (url, old) = db_with_running_node("old").await;
+    let later = LaterBuild::with(&[("breaking_change", OlderNodes::MustStop)]);
+    let new = node("new");
+
+    let start = {
+        let url = url.clone();
+        tokio::spawn(async move {
+            migrate_when_clear(&url, later.plan(), &new, Duration::from_millis(100)).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!start.is_finished(), "it waits while the old node runs");
+    assert!(!table_exists(&url, "breaking_change").await);
+
+    run_sql(&url, &format!("UPDATE nodes SET stopped_at = now() WHERE id = '{}'", old.id)).await;
+    tokio::time::timeout(Duration::from_secs(5), start)
+        .await
+        .expect("it goes ahead once the old node has stopped")
+        .expect("no panic")
+        .expect("the migration applies");
+    assert!(table_exists(&url, "breaking_change").await);
+}
+
+#[tokio::test]
+async fn the_build_s_own_migrations_all_let_older_nodes_stay() {
+    // A reminder more than a rule: the day one of them cannot, this test is where to say
+    // which, and the release notes are where to say that the upgrade needs a full stop.
+    let must_stop: Vec<i64> =
+        migrate::NOTES.iter().filter(|n| n.older_nodes == OlderNodes::MustStop).map(|n| n.version).collect();
+    assert_eq!(must_stop, Vec::<i64>::new());
 }

@@ -1208,7 +1208,81 @@ pub trait Store:
     + ConfigStore
     + LogStore
     + NotificationStore
+    + NodeStore
 {
+}
+
+/// What a node says about itself to the other nodes of the cluster.
+#[derive(Debug, Clone)]
+pub struct NodeInfo {
+    pub id: Uuid,
+    pub display_name: String,
+    pub hostname: String,
+    /// The roles the node runs, comma separated: `api`, `scheduler`, `worker`.
+    pub roles: String,
+    /// The version of the build.
+    pub build: String,
+}
+
+/// A node as the registry has it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NodeRecord {
+    pub id: Uuid,
+    pub display_name: String,
+    pub hostname: String,
+    pub roles: String,
+    pub build: String,
+    /// The newest schema migration the node's build knows. A node whose number is lower
+    /// than a migration cannot be assumed to work once that migration is applied.
+    pub schema_version: u32,
+    pub started_at: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    /// Set when the node stopped in an orderly way.
+    pub stopped_at: Option<DateTime<Utc>>,
+    /// The migration the node holds back because older nodes are still running, while it
+    /// waits to start. `None` for a node that is up.
+    pub waiting_migration: Option<u32>,
+    /// Whether the node counts as running: not stopped, and seen within
+    /// [`NODE_LIVE_SECS`].
+    pub live: bool,
+}
+
+/// How long after its last report a node still counts as running. A node that ends
+/// without saying so (a crash, a kill) is in other nodes' way for this long.
+pub const NODE_LIVE_SECS: u32 = 30;
+
+/// How often a node reports to the registry.
+pub const NODE_REPORT_SECS: u64 = 5;
+
+/// The setting through which an admin lets a waiting node apply a migration although
+/// older nodes are still running. Its value is the migration's number.
+pub const ALLOW_MIGRATION_SETTING: &str = "upgrade.allow_migration";
+
+/// The registry of nodes. Unlike the worker records, which only nodes with the worker
+/// role keep fresh, every node reports here, whatever its roles. It is what lets a node
+/// that carries a newer schema see whether nodes of an older build are still running.
+///
+/// The defaults do nothing, for stores that stand in for a real one in tests.
+#[async_trait]
+pub trait NodeStore {
+    /// Record that the node is running: creates or refreshes its entry, with the newest
+    /// migration the calling build knows. Clears a stop or a wait recorded earlier.
+    async fn report_node(&self, _node: &NodeInfo) -> Result<()> {
+        Ok(())
+    }
+
+    /// Record that the node has stopped, so that it is out of other nodes' way at once
+    /// rather than when its last report has aged.
+    async fn mark_node_stopped(&self, _id: Uuid) -> Result<()> {
+        Ok(())
+    }
+
+    /// Every node on record, most recently seen first.
+    async fn list_nodes(&self) -> Result<Vec<NodeRecord>> {
+        Ok(Vec::new())
+    }
 }
 
 /// A runtime, admin-settable configuration entry. Values are opaque strings;

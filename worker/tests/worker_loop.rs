@@ -68,6 +68,8 @@ impl MockStore {
 
 impl Store for MockStore {}
 
+impl arbiter_core::NodeStore for MockStore {}
+
 #[async_trait]
 impl RunStore for MockStore {
     async fn start_armed_run(&self, _: Uuid, _: Uuid) -> Result<bool> {

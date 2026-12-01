@@ -1682,6 +1682,88 @@ impl ApiStore for SqliteStore {
 }
 
 #[async_trait]
+impl arbiter_core::NodeStore for SqliteStore {
+    async fn report_node(&self, node: &arbiter_core::NodeInfo) -> Result<()> {
+        let now = Utc::now();
+        let newest = migrate::MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO nodes (id, display_name, hostname, roles, build, schema_version, \
+                                started_at, last_seen, stopped_at, waiting_migration) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL) \
+             ON CONFLICT (id) DO UPDATE SET \
+                 display_name = excluded.display_name, hostname = excluded.hostname, \
+                 roles = excluded.roles, build = excluded.build, \
+                 schema_version = excluded.schema_version, \
+                 started_at = CASE WHEN nodes.stopped_at IS NULL THEN nodes.started_at \
+                                   ELSE excluded.started_at END, \
+                 last_seen = excluded.last_seen, stopped_at = NULL, waiting_migration = NULL",
+        )
+        .bind(node.id)
+        .bind(&node.display_name)
+        .bind(&node.hostname)
+        .bind(&node.roles)
+        .bind(&node.build)
+        .bind(newest)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn mark_node_stopped(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE nodes SET stopped_at = ?, waiting_migration = NULL WHERE id = ?")
+            .bind(Utc::now())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn list_nodes(&self) -> Result<Vec<arbiter_core::NodeRecord>> {
+        type Row = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id, display_name, hostname, roles, build, schema_version, started_at, \
+                    last_seen, stopped_at, waiting_migration \
+             FROM nodes ORDER BY last_seen DESC, display_name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let fresh = Utc::now() - Duration::seconds(arbiter_core::NODE_LIVE_SECS as i64);
+        Ok(rows
+            .into_iter()
+            .map(|r| arbiter_core::NodeRecord {
+                id: r.0,
+                display_name: r.1,
+                hostname: r.2,
+                roles: r.3,
+                build: r.4,
+                schema_version: r.5 as u32,
+                started_at: r.6,
+                last_seen: r.7,
+                live: r.8.is_none() && r.7 > fresh,
+                stopped_at: r.8,
+                waiting_migration: r.9.map(|v| v as u32),
+            })
+            .collect())
+    }
+}
+
+#[async_trait]
 impl SettingsStore for SqliteStore {
     async fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let row = sqlx::query!(r#"SELECT value AS "value!" FROM settings WHERE key = ?"#, key)

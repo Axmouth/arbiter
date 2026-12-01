@@ -10,6 +10,9 @@
 //! The two backends number their migrations separately. They hold the same schema in
 //! different dialects, and a change usually needs a file on each side, but nothing
 //! requires the numbers to line up.
+//!
+//! Nothing is held back here for the sake of older nodes, as the PostgreSQL backend does:
+//! a SQLite file serves the one node that has it open.
 
 use std::collections::HashSet;
 
@@ -103,6 +106,10 @@ mod tests {
         (
             2,
             "a853c8ccab50048dc4aa76039e5799cee57ca6b5253ef7990ad5194ef573e624213f3fb9c191d17078baced63aadc712",
+        ),
+        (
+            3,
+            "bd22e8a1f029d63dd8b2e6f601f1f159b60545d1b745cfb7aceca734c0f01d05bab8fea45bdf166b426af48691da773d",
         ),
     ];
 

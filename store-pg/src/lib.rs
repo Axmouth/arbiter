@@ -41,9 +41,25 @@ impl<T> UnwrapHelper<T> for Option<T> {
 
 impl PgStore {
     /// Connects to the database at `url`, after bringing its schema up to date (see
-    /// [`migrate`]). An empty database gets the whole schema this way.
+    /// [`migrate`]). An empty database gets the whole schema this way. Every migration is
+    /// applied at once, whatever other nodes are running: for tests and tools. A node
+    /// connects through [`Self::start`].
     pub async fn new(url: &str) -> Result<Self> {
         migrate::migrate(url).await?;
+        Self::connect(url).await
+    }
+
+    /// Connects the node `me` to the database at `url`. Its schema is brought up to date
+    /// first, which waits for as long as nodes of an older build are running that a
+    /// pending migration would break (see [`migrate`]). When this returns the node is on
+    /// record in the registry as running.
+    pub async fn start(url: &str, me: &NodeInfo) -> Result<Self> {
+        let retry_every = std::time::Duration::from_secs(NODE_REPORT_SECS);
+        migrate::migrate_when_clear(url, migrate::Plan::built_in(), me, retry_every).await?;
+        Self::connect(url).await
+    }
+
+    async fn connect(url: &str) -> Result<Self> {
         let pool = Pool::<Postgres>::connect(url)
             .await
             .map_err(|e| ArbiterError::DatabaseError(e.to_string()))?;
@@ -2418,6 +2434,67 @@ impl ApiStore for PgStore {
         };
 
         Ok(count)
+    }
+}
+
+#[async_trait]
+impl NodeStore for PgStore {
+    async fn report_node(&self, node: &NodeInfo) -> Result<()> {
+        let newest = migrate::Plan::built_in().newest();
+        migrate::put_node(&self.pool, node, newest, None).await?;
+        Ok(())
+    }
+
+    async fn mark_node_stopped(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE nodes SET stopped_at = now(), waiting_migration = NULL WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn list_nodes(&self) -> Result<Vec<NodeRecord>> {
+        type Row = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<i64>,
+            bool,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            r#"
+            SELECT id, display_name, hostname, roles, build, schema_version, started_at,
+                   last_seen, stopped_at, waiting_migration,
+                   (stopped_at IS NULL AND last_seen > now() - $1 * interval '1 second')
+            FROM nodes
+            ORDER BY last_seen DESC, display_name
+            "#,
+        )
+        .bind(NODE_LIVE_SECS as i32)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| NodeRecord {
+                id: r.0,
+                display_name: r.1,
+                hostname: r.2,
+                roles: r.3,
+                build: r.4,
+                schema_version: r.5 as u32,
+                started_at: r.6,
+                last_seen: r.7,
+                stopped_at: r.8,
+                waiting_migration: r.9.map(|v| v as u32),
+                live: r.10,
+            })
+            .collect())
     }
 }
 

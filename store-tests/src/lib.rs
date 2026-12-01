@@ -312,6 +312,18 @@ pub fn cases() -> Vec<Case> {
             run: |s| Box::pin(release_run_starts_again_clean(s)),
         },
         Case {
+            group: "nodes",
+            name: "a_reporting_node_is_on_record_as_running",
+            needs: &[],
+            run: |s| Box::pin(nodes_reporting_is_running(s)),
+        },
+        Case {
+            group: "nodes",
+            name: "a_stopped_node_is_out_at_once_and_back_when_it_reports",
+            needs: &[],
+            run: |s| Box::pin(nodes_stop_and_return(s)),
+        },
+        Case {
             group: "prearm",
             name: "run_within_its_lead_is_armed",
             needs: &[],
@@ -849,6 +861,72 @@ async fn running_count(store: &StoreRef, job: Uuid) -> usize {
         .iter()
         .filter(|r| matches!(r.state, JobRunState::Running))
         .count()
+}
+
+// ---- nodes: the registry every node reports to ----
+
+fn node_info(name: &str) -> arbiter_core::NodeInfo {
+    arbiter_core::NodeInfo {
+        id: Uuid::new_v4(),
+        display_name: name.to_string(),
+        hostname: "host-1".to_string(),
+        roles: "api,scheduler".to_string(),
+        build: "test".to_string(),
+    }
+}
+
+async fn node_on_record(store: &StoreRef, id: Uuid) -> arbiter_core::NodeRecord {
+    store
+        .list_nodes()
+        .await
+        .expect("list_nodes")
+        .into_iter()
+        .find(|n| n.id == id)
+        .expect("the node is on record")
+}
+
+// A node is on record from its first report, whatever its roles, with the newest
+// migration its build knows. Reporting again changes what it says about itself and not
+// when it started.
+async fn nodes_reporting_is_running(store: StoreRef) {
+    let mut me = node_info("first");
+    store.report_node(&me).await.expect("report_node");
+    let first = node_on_record(&store, me.id).await;
+    assert_eq!((first.display_name.as_str(), first.roles.as_str()), ("first", "api,scheduler"));
+    assert!(first.live);
+    assert!(first.schema_version >= 3, "the migration that added the registry, at least");
+    assert_eq!((first.stopped_at, first.waiting_migration), (None, None));
+
+    me.roles = "api".to_string();
+    store.report_node(&me).await.expect("report_node");
+    let again = node_on_record(&store, me.id).await;
+    assert_eq!(again.roles, "api");
+    assert_eq!(again.started_at, first.started_at);
+    assert!(again.last_seen >= first.last_seen);
+
+    let other = node_info("second");
+    store.report_node(&other).await.expect("report_node");
+    assert_eq!(store.list_nodes().await.expect("list_nodes").len(), 2);
+}
+
+async fn nodes_stop_and_return(store: StoreRef) {
+    let me = node_info("comes-and-goes");
+    store.report_node(&me).await.expect("report_node");
+    let started = node_on_record(&store, me.id).await.started_at;
+
+    store.mark_node_stopped(me.id).await.expect("mark_node_stopped");
+    let stopped = node_on_record(&store, me.id).await;
+    assert!(!stopped.live, "out of the way without waiting for its last report to age");
+    assert!(stopped.stopped_at.is_some());
+
+    store.report_node(&me).await.expect("report_node");
+    let back = node_on_record(&store, me.id).await;
+    assert!(back.live);
+    assert_eq!(back.stopped_at, None);
+    assert!(back.started_at >= started, "a node that comes back has started anew");
+
+    // Stopping a node nobody knows is not an error: there is nothing to take out.
+    store.mark_node_stopped(Uuid::new_v4()).await.expect("mark_node_stopped");
 }
 
 // ---- prearm: runs claimed ahead of their time ----
