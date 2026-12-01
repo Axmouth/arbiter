@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE job_runs jr\n            SET state = 'running',\n                started_at = now()\n            FROM jobs j\n            WHERE jr.id = $1\n              AND jr.worker_id = $2\n              AND jr.state = 'armed'\n              AND j.id = jr.job_id\n              AND j.enabled = TRUE\n              AND j.deleted_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "559cd537d746ff7dc2f64aa6a0dcbe52cdf8c8747205254d5a87c8609e463c31"
+}

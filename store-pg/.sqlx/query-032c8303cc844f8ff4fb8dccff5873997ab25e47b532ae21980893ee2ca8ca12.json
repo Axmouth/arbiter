@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                UPDATE job_runs\n                SET state = 'running',\n                    worker_id = $2,\n                    started_at = now(),\n                    config_snapshot = $3\n                WHERE id = $1 AND state = 'queued'\n                RETURNING\n                    id,\n                    job_id,\n                    scheduled_for,\n                    state,\n                    worker_id,\n                    attempt,\n                    started_at,\n                    finished_at,\n                    exit_code\n                ",
+  "query": "\n                UPDATE job_runs\n                SET state = CASE WHEN scheduled_for <= now() THEN 'running' ELSE 'armed' END,\n                    worker_id = $2,\n                    started_at = CASE WHEN scheduled_for <= now() THEN now() END,\n                    config_snapshot = $3\n                WHERE id = $1 AND state = 'queued'\n                RETURNING\n                    id,\n                    job_id,\n                    scheduled_for,\n                    state,\n                    worker_id,\n                    attempt,\n                    started_at,\n                    finished_at,\n                    exit_code\n                ",
   "describe": {
     "columns": [
       {
@@ -68,5 +68,5 @@
       true
     ]
   },
-  "hash": "67031d523f677c12a7489db1be5087b8d82c12bdb7bc0b0fa418bbac487d6ef8"
+  "hash": "032c8303cc844f8ff4fb8dccff5873997ab25e47b532ae21980893ee2ca8ca12"
 }

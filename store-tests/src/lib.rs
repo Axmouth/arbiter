@@ -18,6 +18,7 @@ use arbiter_core::{
     MisfirePolicy, ResultStatus, RetryConfig, RunFilter, RunOutcome, RunnerConfig, Store,
     UserRole, WorkerRecord,
 };
+use arbiter_core::{JobRun, MAX_PREARM_SECS};
 use chrono::{DateTime, Duration, Utc};
 use futures::future::BoxFuture;
 use uuid::Uuid;
@@ -309,6 +310,78 @@ pub fn cases() -> Vec<Case> {
             name: "released_run_starts_again_clean",
             needs: &[],
             run: |s| Box::pin(release_run_starts_again_clean(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "run_within_its_lead_is_armed",
+            needs: &[],
+            run: |s| Box::pin(prearm_run_within_lead_is_armed(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "due_run_of_a_job_with_a_lead_starts_running",
+            needs: &[],
+            run: |s| Box::pin(prearm_due_run_starts_running(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "armed_run_starts_for_its_worker_only",
+            needs: &[],
+            run: |s| Box::pin(prearm_starts_for_its_worker_only(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "armed_run_counts_against_the_job_limit",
+            needs: &[],
+            run: |s| Box::pin(prearm_counts_against_job_limit(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "unarm_puts_the_run_back",
+            needs: &[],
+            run: |s| Box::pin(prearm_unarm_puts_run_back(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "cancelled_armed_run_does_not_start",
+            needs: &[],
+            run: |s| Box::pin(prearm_cancelled_does_not_start(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "armed_run_of_a_disabled_job_is_not_started",
+            needs: &[],
+            run: |s| Box::pin(prearm_disabled_job_not_started(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "armed_run_of_a_deleted_job_is_not_started",
+            needs: &[],
+            run: |s| Box::pin(prearm_deleted_job_not_started(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "armed_run_of_a_dead_worker_is_requeued",
+            needs: &[],
+            run: |s| Box::pin(prearm_dead_worker_requeued(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "release_hands_back_armed_runs",
+            needs: &[],
+            run: |s| Box::pin(prearm_release_hands_back(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "next_claimable_is_ahead_by_the_lead",
+            needs: &[],
+            run: |s| Box::pin(prearm_next_claimable_ahead(s)),
+        },
+        Case {
+            group: "prearm",
+            name: "lead_is_bounded",
+            needs: &[],
+            run: |s| Box::pin(prearm_lead_is_bounded(s)),
         },
         Case {
             group: "listing",
@@ -776,6 +849,243 @@ async fn running_count(store: &StoreRef, job: Uuid) -> usize {
         .iter()
         .filter(|r| matches!(r.state, JobRunState::Running))
         .count()
+}
+
+// ---- prearm: runs claimed ahead of their time ----
+
+/// A whole-second time `secs` from now (negative = ago), so that it compares equal after
+/// a round trip through either backend.
+fn at_secs(secs: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(Utc::now().timestamp() + secs, 0).expect("timestamp in range")
+}
+
+/// An enabled job whose runs may be claimed `lead` seconds ahead, `max` at a time.
+async fn seed_prearm_job(store: &StoreRef, name: &str, max: u32, lead: u32) -> Uuid {
+    let job = store
+        .create_job(
+            DEFAULT_TENANT_ID,
+            name,
+            Some("* * * * *".to_string()),
+            shell(),
+            max,
+            MisfirePolicy::RunImmediately,
+            RetryConfig::default(),
+        )
+        .await
+        .expect("create_job");
+    store.enable_job(job.id).await.expect("enable_job");
+    store.set_job_prearm(job.id, lead).await.expect("set_job_prearm");
+    job.id
+}
+
+async fn add_run(store: &StoreRef, job: Uuid, at: DateTime<Utc>) {
+    store.insert_job_run_if_missing(job, at).await.expect("insert run");
+}
+
+async fn run_now(store: &StoreRef, id: Uuid) -> JobRun {
+    store.get_run(id, None).await.expect("get_run").expect("run exists")
+}
+
+/// Seeds a job with a lead and one run inside it, has a new worker claim it, and returns
+/// the job, the worker and the armed run.
+async fn seed_armed(store: &StoreRef, name: &str) -> (Uuid, Uuid, JobRun) {
+    let job = seed_prearm_job(store, name, SEED_JOB_CONCURRENCY, 25).await;
+    add_run(store, job, at_secs(12)).await;
+    let worker = seed_worker(store).await;
+    let mut claimed = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(claimed.len(), 1, "the run inside the lead is claimed");
+    let run = claimed.remove(0);
+    assert!(matches!(run.state, JobRunState::Armed), "claimed ahead, so armed: {:?}", run.state);
+    (job, worker, run)
+}
+
+// A run inside its job's lead is handed out ahead of its time, armed and not started. One
+// further ahead, and one of a job without a lead, stay where they are.
+async fn prearm_run_within_lead_is_armed(store: StoreRef) {
+    let job = seed_prearm_job(&store, "with-lead", SEED_JOB_CONCURRENCY, 20).await;
+    assert_eq!(store.get_job(job, None).await.expect("get_job").prearm_secs, 20);
+    let inside = at_secs(10);
+    add_run(&store, job, inside).await;
+    add_run(&store, job, at_secs(50)).await;
+    let plain = seed_job(&store, Some("* * * * *"), true).await;
+    assert_eq!(store.get_job(plain, None).await.expect("get_job").prearm_secs, 0);
+    add_run(&store, plain, at_secs(10)).await;
+
+    let worker = seed_worker(&store).await;
+    let claimed = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(claimed.len(), 1, "only the run inside its job's lead");
+    let run = &claimed[0];
+    assert_eq!((run.job_id, run.scheduled_for), (job, inside));
+    assert!(matches!(run.state, JobRunState::Armed));
+    assert_eq!(run.worker_id, Some(worker));
+    assert!(run.started_at.is_none(), "an armed run has not started");
+    assert!(run.snapshot.is_some(), "it comes with what the worker needs to prepare");
+
+    let stored = run_now(&store, run.id).await;
+    assert!(matches!(stored.state, JobRunState::Armed));
+    assert!(stored.started_at.is_none());
+
+    let counts = store
+        .count_runs(&RunFilter { by_job_id: Some(job), ..Default::default() })
+        .await
+        .expect("count_runs");
+    assert_eq!((counts.queued, counts.armed, counts.running), (1, 1, 0));
+
+    assert!(store.claim_job_runs(worker, 10).await.expect("claim").is_empty(), "claimed once");
+}
+
+// The lead only matters to runs that are not due yet.
+async fn prearm_due_run_starts_running(store: StoreRef) {
+    let job = seed_prearm_job(&store, "late", SEED_JOB_CONCURRENCY, 20).await;
+    add_run(&store, job, at_secs(-5)).await;
+    let worker = seed_worker(&store).await;
+    let claimed = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(claimed.len(), 1);
+    assert!(matches!(claimed[0].state, JobRunState::Running));
+    assert!(claimed[0].started_at.is_some());
+    assert!(
+        !store.start_armed_run(claimed[0].id, worker).await.expect("start"),
+        "there is nothing armed to start"
+    );
+}
+
+async fn prearm_starts_for_its_worker_only(store: StoreRef) {
+    let (_job, worker, run) = seed_armed(&store, "start").await;
+    let other = seed_worker(&store).await;
+    assert!(!store.start_armed_run(run.id, other).await.expect("start"), "not the other worker's");
+    assert!(matches!(run_now(&store, run.id).await.state, JobRunState::Armed));
+
+    assert!(store.start_armed_run(run.id, worker).await.expect("start"));
+    let started = run_now(&store, run.id).await;
+    assert!(matches!(started.state, JobRunState::Running));
+    assert!(started.started_at.is_some());
+    assert_eq!(started.worker_id, Some(worker));
+
+    assert!(!store.start_armed_run(run.id, worker).await.expect("start"), "started once");
+    assert!(!store.unarm_run(run.id, worker).await.expect("unarm"), "a started run is not given back");
+}
+
+// An armed run holds a place of its job from the moment it is claimed, and a running one
+// keeps the next from being armed.
+async fn prearm_counts_against_job_limit(store: StoreRef) {
+    let job = seed_prearm_job(&store, "one-at-a-time-ahead", 1, 25).await;
+    let late = at_secs(-5);
+    let soon = at_secs(10);
+    add_run(&store, job, late).await;
+    add_run(&store, job, soon).await;
+    let worker = seed_worker(&store).await;
+
+    let first = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(first.len(), 1, "the due run; the next waits for it");
+    assert_eq!(first[0].scheduled_for, late);
+    assert!(store.claim_job_runs(worker, 10).await.expect("claim").is_empty());
+
+    finish(&store, first[0].id).await;
+    let second = store.claim_job_runs(worker, 10).await.expect("claim");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].scheduled_for, soon);
+    assert!(matches!(second[0].state, JobRunState::Armed));
+
+    add_run(&store, job, at_secs(12)).await;
+    let other = seed_worker(&store).await;
+    assert!(
+        store.claim_job_runs(other, 10).await.expect("claim").is_empty(),
+        "the armed run holds the job's one place"
+    );
+}
+
+async fn prearm_unarm_puts_run_back(store: StoreRef) {
+    let (_job, worker, run) = seed_armed(&store, "give-back").await;
+    let other = seed_worker(&store).await;
+    assert!(!store.unarm_run(run.id, other).await.expect("unarm"), "not the other worker's");
+
+    assert!(store.unarm_run(run.id, worker).await.expect("unarm"));
+    let back = run_now(&store, run.id).await;
+    assert!(matches!(back.state, JobRunState::Queued));
+    assert_eq!(back.worker_id, None);
+    assert_eq!(back.attempt, run.attempt, "giving back is not an attempt");
+    assert!(!store.unarm_run(run.id, worker).await.expect("unarm"), "given back once");
+    assert!(!store.start_armed_run(run.id, worker).await.expect("start"), "no longer this worker's");
+
+    let again = store.claim_job_runs(other, 10).await.expect("claim");
+    assert_eq!(again.len(), 1, "another worker can take it");
+    assert_eq!(again[0].id, run.id);
+    assert_eq!(again[0].worker_id, Some(other));
+}
+
+async fn prearm_cancelled_does_not_start(store: StoreRef) {
+    let (_job, worker, run) = seed_armed(&store, "cancel").await;
+    store.cancel_run(run.id).await.expect("an armed run can be cancelled");
+    assert!(!store.start_armed_run(run.id, worker).await.expect("start"));
+    assert!(!store.unarm_run(run.id, worker).await.expect("unarm"));
+    assert!(matches!(run_now(&store, run.id).await.state, JobRunState::Cancelled));
+}
+
+// A job disabled while one of its runs is armed: the run is not started. What becomes of
+// it differs as it does for queued runs: store-pg removes the upcoming runs of a job when
+// it is disabled, store-sqlite keeps them. Where the run is kept it stays armed until the
+// worker gives it back, and then waits in the queue like any run of a disabled job.
+async fn prearm_disabled_job_not_started(store: StoreRef) {
+    let (job, worker, run) = seed_armed(&store, "disabled").await;
+    store.disable_job(job).await.expect("disable_job");
+    assert!(!store.start_armed_run(run.id, worker).await.expect("start"));
+    if let Some(kept) = store.get_run(run.id, None).await.expect("get_run") {
+        assert!(matches!(kept.state, JobRunState::Armed));
+        assert!(store.unarm_run(run.id, worker).await.expect("unarm"));
+        assert!(matches!(run_now(&store, run.id).await.state, JobRunState::Queued));
+    }
+    assert!(store.claim_job_runs(worker, 10).await.expect("claim").is_empty());
+}
+
+async fn prearm_deleted_job_not_started(store: StoreRef) {
+    let (job, worker, run) = seed_armed(&store, "deleted").await;
+    store.delete_job(job).await.expect("delete_job");
+    assert!(!store.start_armed_run(run.id, worker).await.expect("start"));
+}
+
+async fn prearm_dead_worker_requeued(store: StoreRef) {
+    let (_job, worker, run) = seed_armed(&store, "dead-worker").await;
+    set_last_seen(&store, worker, Utc::now() - Duration::seconds(3600)).await;
+    assert_eq!(store.reclaim_dead_workers_jobs(1).await.expect("reclaim"), 1);
+    let back = run_now(&store, run.id).await;
+    assert!(matches!(back.state, JobRunState::Queued));
+    assert_eq!(back.worker_id, None);
+    assert!(
+        !store.start_armed_run(run.id, worker).await.expect("start"),
+        "the worker it was taken from cannot start it"
+    );
+}
+
+async fn prearm_release_hands_back(store: StoreRef) {
+    let (_job, worker, run) = seed_armed(&store, "release").await;
+    assert_eq!(store.release_worker_runs(worker).await.expect("release"), 1);
+    assert!(matches!(run_now(&store, run.id).await.state, JobRunState::Queued));
+}
+
+// A worker sleeping until the next run has to wake when the run can be claimed, not when
+// it is due.
+async fn prearm_next_claimable_ahead(store: StoreRef) {
+    let job = seed_prearm_job(&store, "wake-early", SEED_JOB_CONCURRENCY, 20).await;
+    let due = at_secs(45);
+    add_run(&store, job, due).await;
+    let plain = seed_job(&store, Some("* * * * *"), true).await;
+    add_run(&store, plain, at_secs(30)).await;
+    assert_eq!(
+        store.next_claimable_at().await.expect("next_claimable_at"),
+        Some(due - Duration::seconds(20)),
+        "the run with a lead comes first, though it is due later"
+    );
+}
+
+async fn prearm_lead_is_bounded(store: StoreRef) {
+    let job = seed_job(&store, Some("* * * * *"), true).await;
+    store.set_job_prearm(job, MAX_PREARM_SECS).await.expect("the longest lead");
+    assert!(store.set_job_prearm(job, MAX_PREARM_SECS + 1).await.is_err(), "beyond it");
+    assert_eq!(store.get_job(job, None).await.expect("get_job").prearm_secs, MAX_PREARM_SECS);
+    assert!(
+        matches!(store.set_job_prearm(Uuid::new_v4(), 5).await, Err(ArbiterError::NotFound(_))),
+        "an unknown job"
+    );
 }
 
 /// Create a job and (optionally) enable it. Materialization requires an enabled

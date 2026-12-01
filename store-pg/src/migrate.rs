@@ -95,10 +95,16 @@ mod tests {
     /// Every migration with the SHA-384 of its file. A mismatch means a file changed
     /// after it was recorded here, which no database that already has it would accept.
     /// A new migration is added with its checksum once its text is final.
-    const RECORDED: &[(i64, &str)] = &[(
-        1,
-        "141873a855bcf25a76f303dca8fc01179af8e03a69223ee0c5a96e39d98db50081149cbd4ac1213cc7329542df48d8ef",
-    )];
+    const RECORDED: &[(i64, &str)] = &[
+        (
+            1,
+            "141873a855bcf25a76f303dca8fc01179af8e03a69223ee0c5a96e39d98db50081149cbd4ac1213cc7329542df48d8ef",
+        ),
+        (
+            2,
+            "a8541cc0b3c681284a4359079acd6f300912a3df6a2d24e2738bcbeda3d30bc249d33fb262d2119be788d8b767b828b8",
+        ),
+    ];
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()

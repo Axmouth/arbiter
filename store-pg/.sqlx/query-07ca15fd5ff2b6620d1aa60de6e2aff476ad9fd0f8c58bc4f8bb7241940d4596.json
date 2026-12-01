@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM job_runs\n            WHERE job_id = $1\n            AND state IN ('queued', 'armed')\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "07ca15fd5ff2b6620d1aa60de6e2aff476ad9fd0f8c58bc4f8bb7241940d4596"
+}

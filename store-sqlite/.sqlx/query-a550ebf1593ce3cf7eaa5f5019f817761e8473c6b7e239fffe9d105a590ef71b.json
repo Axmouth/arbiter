@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT j.prearm_secs AS \"lead!: i64\",\n                      MIN(jr.scheduled_for) AS \"next?: DateTime<Utc>\"\n               FROM job_runs jr JOIN jobs j ON j.id = jr.job_id\n               WHERE jr.state = 'queued' AND j.enabled = 1 AND j.deleted_at IS NULL\n               GROUP BY j.prearm_secs",
+  "describe": {
+    "columns": [
+      {
+        "name": "lead!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "next?: DateTime<Utc>",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "a550ebf1593ce3cf7eaa5f5019f817761e8473c6b7e239fffe9d105a590ef71b"
+}

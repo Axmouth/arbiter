@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE job_runs SET state = 'running', started_at = ? WHERE id = ? AND worker_id = ? AND state = 'armed' AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_runs.job_id AND j.enabled = 1 AND j.deleted_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6880c7ce3451aa22e6ddb65157280f0d506baeda753cf1cee0e68d14e6595114"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE job_runs\n            SET state = 'cancelled',\n                exit_code = NULL\n            WHERE id = $1\n              AND state IN ('queued', 'armed')\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3648754483426230e41791fc02f2d30e26a6aacd7bd404fa5b34c472f5f05f89"
+}
