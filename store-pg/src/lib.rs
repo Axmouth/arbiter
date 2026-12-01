@@ -6,6 +6,8 @@ use arbiter_core::*;
 use sqlx::{Pool, Postgres};
 use uuid::Uuid;
 
+pub mod migrate;
+
 pub struct PgStore {
     pool: Pool<Postgres>,
     node_id: uuid::Uuid,
@@ -38,12 +40,13 @@ impl<T> UnwrapHelper<T> for Option<T> {
 }
 
 impl PgStore {
+    /// Connects to the database at `url`, after bringing its schema up to date (see
+    /// [`migrate`]). An empty database gets the whole schema this way.
     pub async fn new(url: &str) -> Result<Self> {
+        migrate::migrate(url).await?;
         let pool = Pool::<Postgres>::connect(url)
             .await
             .map_err(|e| ArbiterError::DatabaseError(e.to_string()))?;
-        // optional: run migrations
-        // sqlx::migrate!().run(&pool).await?;
         Ok(Self {
             pool,
             node_id: uuid::Uuid::new_v4(),
@@ -3389,11 +3392,8 @@ mod tests {
         let (_container, url) = setup_postgres_container().await;
         eprintln!("Postgres URL: {}", url);
 
-        // SQLx doesn't create the schema for you, so run migrations:
-        sqlx::migrate!("../docker/init")
-            .run(&PgPool::connect(&url).await.unwrap())
-            .await
-            .unwrap();
+        // Connecting a store creates the schema.
+        PgStore::new(&url).await.unwrap();
 
         // Now you can run your actual code:
         let pool = PgPool::connect(&url).await.unwrap();

@@ -31,6 +31,11 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
     16-byte blob.
 - Compile-time `sqlx::query!` with committed `.sqlx` offline caches per crate.
+- **Schema migrations**: numbered files per backend (`store-pg/migrations`,
+  `store-sqlite/migrations`), compiled into the binary and applied when a store connects,
+  each in one transaction. A node creates the schema in an empty database and upgrades an
+  existing one at start; PostgreSQL's first migration also takes over databases made by
+  the earlier init script. A database from a newer build is refused.
 
 ## Jobs and scheduling
 
@@ -212,6 +217,9 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 ## Testing
 
 - `arbiter-store-tests`: 188 backend conformance cases (both backends).
+- Migration tests per backend: an empty database, a second start, several starts at
+  once, a database from a newer build, and for PostgreSQL a database made by the first
+  released init script ending in the schema of a new one.
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio

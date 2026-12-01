@@ -11,9 +11,10 @@ services:
       POSTGRES_DB: arbiter
     ports:
       - "2345:5432"
+    # The database starts empty. The first node to connect creates the schema, and every
+    # node applies the migrations its database lacks when it starts.
     volumes:
       - arbiter_pg_data:/var/lib/postgresql/data
-      - ./init:/docker-entrypoint-initdb.d
 
   adminer:
     image: adminer

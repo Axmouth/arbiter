@@ -1,7 +1,3 @@
--- An empty database gets this whole file. A database that already holds data does not:
--- a change here that alters existing tables, or adds one, needs its counterpart in
--- ../upgrade_existing_database.sql, in the same commit.
-
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 ----------------------------
@@ -103,6 +99,7 @@ CREATE TABLE pgsql_configs (
     password_secret TEXT NOT NULL,     -- eventually a reference to secrets
     database TEXT NOT NULL,
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001' REFERENCES tenants(id),
+    UNIQUE(host, port, username, database),
     deleted_at TIMESTAMPTZ DEFAULT NULL
 );
 
@@ -116,19 +113,9 @@ CREATE TABLE mysql_configs (
     password_secret TEXT NOT NULL,
     database TEXT NOT NULL,
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001' REFERENCES tenants(id),
+    UNIQUE(host, port, username, database),
     deleted_at TIMESTAMPTZ DEFAULT NULL
 );
-
--- A tenant may hold one live connection per target (host, port, user, database).
--- Partial indexes, so that deleted connections do not count and the same target can be
--- added again, and keyed by tenant, so that one tenant's connections neither block nor
--- reveal another's. A plain UNIQUE on the target did both.
-CREATE UNIQUE INDEX pgsql_configs_target_per_tenant
-    ON pgsql_configs (tenant_id, host, port, username, database)
-    WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX mysql_configs_target_per_tenant
-    ON mysql_configs (tenant_id, host, port, username, database)
-    WHERE deleted_at IS NULL;
 
 ----------------------------
 -- Runner Config Tables
@@ -140,8 +127,7 @@ CREATE TABLE job_runner_shell (
     job_id UUID PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
     command TEXT NOT NULL,
     working_dir TEXT,
-    shell_user TEXT,
-    timeout_sec INT
+    shell_user TEXT
 );
 
 CREATE TABLE job_runner_http (
@@ -291,56 +277,6 @@ CREATE TABLE run_log_chunks (
 );
 
 ----------------------------
--- Events and notifications (see NOTIFICATIONS.md)
-----------------------------
-
--- Something that happened to a tenant's jobs, written in the same transaction as the
--- change it describes. payload is the whole event as it is sent (core::EventPayload):
--- copies, not references, so it still reads right after the job is renamed or the run is
--- pruned. That is also why job_id and run_id carry no foreign key.
-CREATE TABLE events (
-    id UUID PRIMARY KEY,
-    tenant_id UUID NOT NULL REFERENCES tenants(id),
-    kind TEXT NOT NULL,
-    job_id UUID,
-    run_id UUID,
-    payload JSONB NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- Where to send word of a tenant's failed runs. job_id NULL = every job of the tenant.
--- signing_secret is a secret reference (secret:<name>), never the key itself.
-CREATE TABLE notification_rules (
-    id UUID PRIMARY KEY,
-    tenant_id UUID NOT NULL REFERENCES tenants(id),
-    name TEXT NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    job_id UUID REFERENCES jobs(id),
-    url TEXT NOT NULL,
-    signing_secret TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at TIMESTAMPTZ DEFAULT NULL
-);
-
--- One event on its way to one rule's address. Written with the event (the outbox), then
--- claimed and sent by nodes. state: pending | delivered | failed. A pending row is due
--- when next_attempt_at has passed; a claim pushes that forward by a lease, so a node that
--- dies mid-send delays the delivery instead of losing it.
-CREATE TABLE notification_deliveries (
-    id UUID PRIMARY KEY,
-    rule_id UUID NOT NULL REFERENCES notification_rules(id),
-    event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    state TEXT NOT NULL DEFAULT 'pending',
-    attempts INT NOT NULL DEFAULT 0,
-    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    response_status INT,
-    last_error TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    finished_at TIMESTAMPTZ,
-    UNIQUE (rule_id, event_id)
-);
-
-----------------------------
 -- Indexes
 ----------------------------
 
@@ -359,34 +295,6 @@ CREATE UNIQUE INDEX job_runs_unique_run
 CREATE INDEX job_runs_queued_sched_idx
     ON job_runs(state, scheduled_for)
     WHERE state = 'queued';
-
-
--- Serves the count behind the per-job concurrency limit, taken on every claim:
---   SELECT COUNT(*) FROM job_runs WHERE job_id = $1 AND state = 'running'
--- Partial, so it holds only the runs in progress and not a job's whole history.
-CREATE INDEX job_runs_running_job_idx
-    ON job_runs(job_id)
-    WHERE state = 'running';
-
-
--- The queue of deliveries waiting to be sent, in the order they come due. Partial: rows
--- leave it as soon as they are delivered or given up on.
-CREATE INDEX notification_deliveries_due_idx
-    ON notification_deliveries(next_attempt_at)
-    WHERE state = 'pending';
-
--- A rule's recent deliveries, newest first, for its page.
-CREATE INDEX notification_deliveries_rule_idx
-    ON notification_deliveries(rule_id, created_at DESC);
-
--- Rules to match when an event is recorded: the live ones of a tenant.
-CREATE INDEX notification_rules_tenant_idx
-    ON notification_rules(tenant_id)
-    WHERE deleted_at IS NULL;
-
--- Pruning events by age.
-CREATE INDEX events_created_idx
-    ON events(created_at);
 
 
 -- Speeds up listing recent runs:

@@ -499,25 +499,36 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   copies the whole repository, so a change to the interface alone still rebuilds the
   binary; copy only the workspace there to keep that layer cached.
 
-## 11. Schema (`docker/init/000_schema.sql`)
+## 11. Schema (`store-pg/migrations`, `store-sqlite/migrations`)
 
-- `[PLANNED]` Schema migrations. The schema is one init script per backend, applied to an
-  empty database. Nothing upgrades an existing one: a change such as a new column or a
-  replaced index reaches a running installation only by hand (`ALTER TABLE ...`). SQLite
-  runs its script on every open with `IF NOT EXISTS`, which adds new tables and indexes
-  but never changes a table that is already there. Needed before anyone is asked to keep
-  data across an upgrade: versioned migrations for both backends, applied at start.
-  Until then `docker/upgrade_existing_database.sql` holds every change since the first
-  release of the schema, written to be run by hand against a database at any earlier
-  state, and safe to run again. A schema change that alters an existing database adds its
-  counterpart there in the same commit. It was checked by upgrading a database built
-  from the old schema and comparing it with a fresh one.
-  Changes it carries so far: `job_runner_shell.timeout_sec`, the per-tenant unique
-  indexes on connections (replacing a table constraint), `job_runs_running_job_idx`
-  (an index only: without it claims are correct but count a job's whole history), and
-  the three notification tables with their indexes (`events`, `notification_rules`,
-  `notification_deliveries`). Without those tables a PostgreSQL node cannot record a
-  failed run, so this one is not optional.
+- `[DONE]` Schema migrations. Each backend keeps its schema as numbered files in its
+  `migrations` directory, compiled into the binary (sqlx's migrator) and applied when a
+  store connects: `PgStore::new` and `SqliteStore::connect`. A node therefore creates the
+  schema in an empty database and, after an upgrade, applies what its database lacks
+  before it does anything else; no script is run by hand and Compose no longer mounts
+  one. Each migration runs in one transaction with its record (`_sqlx_migrations`).
+  Nodes that start together are serialised by an advisory lock on PostgreSQL.
+  - PostgreSQL's first migration is written to take over databases made by the init
+    script that came before, at any state from the first release on: it creates what is
+    missing and changes nothing else. Checked for each of the six states that script went
+    through (same `pg_dump` as a new database, rows kept), and for the first of them by
+    `store-pg/tests/migrations.rs` on every run. A database older than the first release
+    is refused. This replaces `docker/upgrade_existing_database.sql`.
+  - A database holding a migration the build does not know is refused: an older build
+    cannot be started against a database a newer one has upgraded.
+  - Applied migrations are recognised by a checksum of the file, so a file is never
+    edited once it has been applied anywhere. A test in each backend holds the checksums
+    and fails on an edit, on CRLF line endings (`.gitattributes` pins the files to LF),
+    and on a migration that was added without being recorded.
+  - SQLite files from before migrations carry no record of their schema and are refused.
+    No node runs on SQLite yet, so only leftovers of tests are affected.
+  - `[PLANNED]` Left open. No way to turn the automatic step off, to see what would be
+    applied, or to apply it from the CLI ahead of a deployment. Nothing checks that a
+    migration is safe while nodes of the previous build are still running, which a
+    rolling upgrade needs (add first, remove in a later release). No downgrade path
+    other than restoring a backup. The database user needs the right to change the
+    schema, and on PostgreSQL older than 13 creating the `uuid-ossp` extension in an
+    empty database needs a superuser.
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).
