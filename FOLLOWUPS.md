@@ -573,22 +573,46 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
     and on a migration that was added without being recorded.
   - SQLite files from before migrations carry no record of their schema and are refused.
     No node runs on SQLite yet, so only leftovers of tests are affected.
-  - `[PLANNED]` Migration-aware nodes (raised 2026-12-01). Today the first upgraded node
-    applies its migrations at once, whatever else is connected, and a node of the
-    previous build carries on against a schema it was not written for. Nothing checks
-    that a migration is safe for it. Shape:
-    - Every node reports the newest migration its build knows, with its liveness. Only
-      worker-role nodes send a heartbeat today, so api-only and scheduler-only nodes
-      have to be covered first.
-    - Each migration states whether builds without it can keep working. Additive
-      changes can; a renamed or dropped column cannot.
-    - A node holding a migration that connected older nodes cannot live with does not
-      apply it. It waits, and says so in its log, through the API and in the interface,
-      naming the nodes in the way and what would let it proceed. It applies the
-      migration once they have stopped, or when an admin tells it to go ahead.
-    - Older nodes can see that a newer one is waiting and say so too.
-    Until this exists a migration has to be safe for the previous build on its own: add
-    first, switch behaviour on through data, remove in a later release.
+  - `[DONE]` Migration-aware nodes (raised 2026-12-01). A node of a newer build no longer
+    changes the schema under running nodes of an older one when they could not live
+    with the change.
+    - Every node reports to a registry, whatever its roles (`nodes` table, migration
+      `0003_nodes`; `NodeStore` on both backends): who it is, its roles, the newest
+      migration its build knows, when it was last seen. A node that stops in an orderly
+      way takes itself off at once; one that is killed ages out after 30 seconds.
+    - Each migration states whether nodes without it can go on working (`OlderNodes`
+      in the notes beside its checksum, `store-pg/src/migrate.rs`): `CanStay` or
+      `MustStop`. A test refuses a migration without a note. All three so far can stay.
+    - A node starts through `PgStore::start`. It applies what older nodes can live with
+      at once. At a `MustStop` migration it looks for running nodes whose build lacks
+      it; if there are any it applies nothing further, records in the registry that it
+      is waiting and for which migration, logs who is in the way, and tries again every
+      5 seconds. It goes ahead when they have stopped.
+    - The nodes in its way pass the word on, since the waiting node serves nothing: a
+      warning in their log, `GET /nodes` (every node, and each waiting upgrade with the
+      nodes holding it), and a notice on every page of the interface naming the waiting
+      node and the nodes to stop.
+    - The platform owner can let it go ahead without stopping them (`POST
+      /nodes/upgrade/allow`, a button on the notice behind a confirmation). The
+      allowance is for one migration and is used up by it.
+    - Builds from before the registry are seen through the `workers` table: a worker
+      that reports without an entry among the nodes is in the way of any `MustStop`
+      migration. Such a build without the worker role cannot be seen.
+    - The check and the node's own entry are made under the migrator's lock, so a node
+      that got through its start before the check is on record, and one that starts
+      after it finds the newer schema and refuses.
+    - `store-pg/tests/migrations.rs` stands a later build in with extra migrations:
+      held back while an older node runs, released when it stops or goes silent or the
+      upgrade is allowed, earlier migrations applied and later ones not, newer nodes not
+      holding each other back. Conformance group `nodes`. Checked on the local node: the
+      notice, allowing and taking back, the log line, and the stop record.
+    - `[PLANNED]` Left open. Nothing proves a `CanStay` claim: it is the author's reading
+      of the previous build, and a wrong one is found the hard way. A list of nodes in
+      the interface (the registry is only shown when something waits). A waiting node
+      has no health endpoint, so an orchestrator sees a container that is up and silent.
+      The older nodes do not stop or drain themselves when the upgrade is allowed. The
+      SQLite backend holds nothing back, having one node. `PgStore::new`, used by tests
+      and tools, applies everything at once.
   - `[PLANNED]` Left open. No way to turn the automatic step off, to see what would be
     applied, or to apply it from the CLI ahead of a deployment. No downgrade path other
     than restoring a backup. The database user needs the right to change the schema, and

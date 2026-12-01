@@ -672,6 +672,23 @@ async fn a_lead_is_stored_and_one_beyond_the_longest_is_refused() {
     assert_eq!(off["prearmSecs"], 0);
 }
 
+#[tokio::test]
+async fn the_nodes_are_for_everyone_to_see_and_an_upgrade_is_the_platform_owner_s_to_allow() {
+    let w = world().await;
+    let (status, view) = w.send(Some(&w.tenant_viewer), Method::GET, "/api/v1/nodes", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(view["upgrades"].as_array().expect("a list").is_empty(), "nothing waits");
+    assert_eq!(w.send(None, Method::GET, "/api/v1/nodes", None).await.0, StatusCode::UNAUTHORIZED);
+
+    let allow = |actor| w.status(actor, Method::POST, "/api/v1/nodes/upgrade/allow", Some(json!({ "migration": 9 })));
+    assert_eq!(allow(&w.tenant_admin).await, StatusCode::FORBIDDEN);
+    assert_eq!(allow(&w.tenant_operator).await, StatusCode::FORBIDDEN);
+    // Nothing is waiting for migration 9, so there is nothing to allow.
+    assert_eq!(allow(&w.system_admin).await, StatusCode::BAD_REQUEST);
+    let take_back = w.status(&w.system_admin, Method::POST, "/api/v1/nodes/upgrade/allow", Some(json!({ "migration": null })));
+    assert_eq!(take_back.await, StatusCode::OK);
+}
+
 fn rule_body(name: &str) -> Value {
     json!({ "name": name, "url": "https://hooks.example/arbiter", "jobId": null, "signingSecret": null })
 }

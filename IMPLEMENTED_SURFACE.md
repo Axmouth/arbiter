@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **212 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **216 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -36,6 +36,12 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
   each in one transaction. A node creates the schema in an empty database and upgrades an
   existing one at start; PostgreSQL's first migration also takes over databases made by
   the earlier init script. A database from a newer build is refused.
+- **Upgrades with older nodes still running:** every node reports to a registry (`nodes`
+  table) with the newest migration its build knows. Each migration is marked as one
+  older nodes can live with or not. A starting node applies the first kind at once and
+  holds the second kind back while a node that lacks it is running: it waits, on record
+  and in its log, and goes ahead when those nodes have stopped or the platform owner
+  allows it. The nodes in its way show a notice on every page and log a warning.
 
 ## Jobs and scheduling
 
@@ -183,6 +189,9 @@ at claim time:
 Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), auth under
 `/api`.
 
+- **Nodes:** `GET /nodes` (every node on record and any upgrade that is waiting, with the
+  nodes holding it; any signed-in user), `POST /nodes/upgrade/allow` (let a waiting node
+  go ahead, or take that back; system admin).
 - **Jobs:** `POST/GET /jobs`, `GET /jobs/stream` (SSE change pings), `GET/PUT/DELETE
   /jobs/{id}`, `GET/PUT /jobs/{id}/env`, `POST /jobs/{id}/enable|disable`, `POST
   /jobs/{id}/run`.
@@ -231,7 +240,7 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 212 backend conformance cases (both backends).
+- `arbiter-store-tests`: 216 backend conformance cases (both backends).
 - Migration tests per backend: an empty database, a second start, several starts at
   once, a database from a newer build, and for PostgreSQL a database made by the first
   released init script ending in the schema of a new one.

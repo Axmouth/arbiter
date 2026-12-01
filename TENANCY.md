@@ -60,6 +60,8 @@ request before its handler runs:
 | create a tenant; node keys; replace the encryption key | system Admin |
 | read runtime settings | any system user |
 | write a runtime setting; prune run history | system Admin (`SystemAdminRequired`) |
+| list the cluster's nodes and waiting upgrades | any signed-in user |
+| let a waiting upgrade go ahead over running older nodes | system Admin (`SystemAdminRequired`) |
 
 Notes on the table:
 
