@@ -49,8 +49,12 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
   cancelled, is given back at once by a worker that is told to stop, and is requeued like
   a running run when its worker dies. A lookup that fails ahead of time is made again at
   the run's time, so claiming early never fails a run that would have worked. In the
-  interface an armed run reads "Ready". Connections and interpreters are not warmed yet
-  (see FOLLOWUPS.md, section 2).
+  interface an armed run reads "Ready".
+- **Prearming, second stage:** while a run is armed the worker sets up what is slow.
+  Python and Node jobs get their interpreter started, the module imported and
+  `prepare()` run, held until the run's time; PostgreSQL and MySQL jobs get their
+  connection opened. A setup that fails is not the run's failure: the run then does it
+  all at its time, as without a lead. Shell and HTTP jobs have nothing warmed yet.
 - **Event-driven scheduler:** leader materializes due/imminent fires (60s lookahead), plans
   to the next un-materialized fire, sleeps until then capped by a configurable backstop
   (default 180s, jittered), and replans immediately on a job-change notification. Followers

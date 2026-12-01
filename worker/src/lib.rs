@@ -386,10 +386,17 @@ fn spawn_run_task(
         // ahead this happens before its time, so that less is left to do at that time.
         let mut plan = prepare(&snapshot.meta, &secrets, tenant).await;
 
+        let mut warm = None;
         if armed {
-            if let Held::NotStarted = hold_until_due(&store, worker_id, &run, &shutdown).await {
+            let (held, warmed) =
+                hold_and_warm(&store, worker_id, &run, &shutdown, plan.as_ref().ok()).await;
+            if let Held::NotStarted = held {
+                if let Some(warmed) = warmed {
+                    warmed.discard().await;
+                }
                 return Ok(());
             }
+            warm = warmed;
             tracing::info!(
                 "{worker_id}: starting job run {}, for Job {}, Scheduled for {}, prepared ahead",
                 run.id,
@@ -405,7 +412,7 @@ fn spawn_run_task(
         }
 
         let run_output: Result<RunOutcome> = match plan {
-            Ok(plan) => execute(plan, &store, worker_id, &run, max_log_bytes, &ctl).await,
+            Ok(plan) => execute(plan, warm, &store, worker_id, &run, max_log_bytes, &ctl).await,
             Err(e) => Err(e),
         };
 
@@ -591,9 +598,119 @@ async fn prepare(
     })
 }
 
-/// Does the work of a run from its [`Plan`].
+/// What was set up for an armed run while it waited for its time, so that it does not
+/// have to be done at that time.
+enum Warm {
+    /// An interpreter that has imported the job's module and run its `prepare`, and waits
+    /// for the word to call the entrypoint.
+    Runtime(Box<HeldChild>),
+    /// An open connection to the database the query goes to.
+    Pg(sqlx::postgres::PgConnection),
+    MySql(sqlx::mysql::MySqlConnection),
+}
+
+impl Warm {
+    /// Lets go of what was set up for a run that will not be started here.
+    async fn discard(self) {
+        use sqlx::Connection as _;
+        match self {
+            Warm::Runtime(held) => held.spawned.discard().await,
+            Warm::Pg(conn) => {
+                let _ = conn.close().await;
+            }
+            Warm::MySql(conn) => {
+                let _ = conn.close().await;
+            }
+        }
+    }
+}
+
+/// Sets up ahead of time what the plan allows. `None` when the runner has nothing to set
+/// up, or when it did not work: the run then does everything at its time, as it would
+/// have without the head start, and a failure there is the one that counts.
+async fn warm_up(plan: &Plan, worker_id: Uuid, run: &JobRun) -> Option<Warm> {
+    use sqlx::Connection as _;
+    let warmed = match plan {
+        Plan::Runtime { lang, module, entry, env, .. } => {
+            hold_runtime(*lang, module, entry, env, run.id).map(|held| Warm::Runtime(Box::new(held)))
+        }
+        Plan::PgSql { host, port, username, password, database, .. } => {
+            let opts = pg_options(host, *port, username, password, database);
+            sqlx::postgres::PgConnection::connect_with(&opts)
+                .await
+                .map(Warm::Pg)
+                .map_err(|e| ArbiterError::ExecutionError(e.to_string()))
+        }
+        Plan::MySql { host, port, username, password, database, .. } => {
+            let opts = mysql_options(host, *port, username, password, database);
+            sqlx::mysql::MySqlConnection::connect_with(&opts)
+                .await
+                .map(Warm::MySql)
+                .map_err(|e| ArbiterError::ExecutionError(e.to_string()))
+        }
+        Plan::Shell { .. } | Plan::Http { .. } => return None,
+    };
+    match warmed {
+        Ok(warm) => Some(warm),
+        Err(e) => {
+            tracing::info!(
+                "{worker_id}: could not prepare run {} ahead, it sets up at its time: {e}",
+                run.id
+            );
+            None
+        }
+    }
+}
+
+/// Holds an armed run until its time (see [`hold_until_due`]) and sets up what can be set
+/// up meanwhile. The setting up is given no longer than the wait: a connection that is
+/// still being opened at the run's time is dropped, and the run opens its own.
+async fn hold_and_warm(
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run: &JobRun,
+    shutdown: &Shutdown,
+    plan: Option<&Plan>,
+) -> (Held, Option<Warm>) {
+    use futures::FutureExt as _;
+    let until_due = (run.scheduled_for - Utc::now()).to_std().unwrap_or_default();
+    let warming = async {
+        match plan {
+            Some(plan) => tokio::time::timeout(until_due, warm_up(plan, worker_id, run))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        }
+    };
+    tokio::pin!(warming);
+    let hold = hold_until_due(store, worker_id, run, shutdown);
+    tokio::pin!(hold);
+
+    let mut warm = None;
+    let mut warming_done = false;
+    let held = loop {
+        tokio::select! {
+            held = &mut hold => break held,
+            warmed = &mut warming, if !warming_done => {
+                warm = warmed;
+                warming_done = true;
+            }
+        }
+    };
+    // Finished in the same instant as the wait: take it rather than drop it unseen, since
+    // a held process has to be either used or stopped.
+    if !warming_done {
+        warm = (&mut warming).now_or_never().flatten();
+    }
+    (held, warm)
+}
+
+/// Does the work of a run from its [`Plan`], using what was set up ahead for it, if
+/// anything was.
 async fn execute(
     plan: Plan,
+    warm: Option<Warm>,
     store: &Arc<dyn Store + Send + Sync>,
     worker_id: Uuid,
     run: &JobRun,
@@ -613,6 +730,25 @@ async fn execute(
             .map(process_outcome)
         }
         Plan::Runtime { lang, module, entry, timeout_sec, env } => {
+            if let Some(Warm::Runtime(held)) = warm {
+                match held.release().await {
+                    Some((spawned, result_path)) => {
+                        let raw = supervise(
+                            spawned, store, worker_id, run.id, run.attempt, timeout_sec,
+                            max_log_bytes, ctl,
+                        )
+                        .await?;
+                        return Ok(runtime_outcome(raw, &result_path).await);
+                    }
+                    // Its `prepare` failed, or it died some other way. A process started
+                    // at the run's time would have had its own try, so the run gets one.
+                    None => tracing::info!(
+                        "{worker_id}: the process prepared for run {} ended before its time, \
+                         starting another",
+                        run.id
+                    ),
+                }
+            }
             execute_runtime(
                 store,
                 worker_id,
@@ -641,6 +777,14 @@ async fn execute(
             .await
         }
         Plan::PgSql { host, port, username, password, database, query, timeout_sec } => {
+            if let Some(Warm::Pg(conn)) = warm {
+                tracing::debug!("{worker_id}: pgsql run {} on the connection opened ahead", run.id);
+                return ctl
+                    .unless_stopped(async {
+                        Ok(db_outcome(run_with_timeout(timeout_sec, pg_run(conn, &query)).await))
+                    })
+                    .await;
+            }
             ctl.unless_stopped(execute_pgsql_query(
                 worker_id, run.id, &host, port, &username, &password, &database, &query,
                 timeout_sec,
@@ -648,6 +792,14 @@ async fn execute(
             .await
         }
         Plan::MySql { host, port, username, password, database, query, timeout_sec } => {
+            if let Some(Warm::MySql(conn)) = warm {
+                tracing::debug!("{worker_id}: mysql run {} on the connection opened ahead", run.id);
+                return ctl
+                    .unless_stopped(async {
+                        Ok(db_outcome(run_with_timeout(timeout_sec, mysql_run(conn, &query)).await))
+                    })
+                    .await;
+            }
             ctl.unless_stopped(execute_mysql_query(
                 worker_id, run.id, &host, port, &username, &password, &database, &query,
                 timeout_sec,
@@ -806,6 +958,7 @@ const NODE_RUNTIME: &str = include_str!("../runtimes/arbiter_runtime.js");
 
 const PROTOCOL_VERSION: &str = "1";
 
+#[derive(Clone, Copy)]
 enum Lang {
     Python,
     Node,
@@ -863,26 +1016,21 @@ fn ensure_runtime_file(stem: &str, ext: &str, source: &str) -> Result<std::path:
     }
 }
 
-/// Run a Python/Node job through the injected runtime: ensure the (reused) runtime
-/// file exists, hand the child the handshake on argv (module/entry/result-file/...),
-/// run it via the shared `run_subprocess` with the job's env untouched, then resolve
-/// the result file. Falls back to the raw process outcome (exit code + captured
-/// streams) if no valid result file is written. The result file is a `tempfile`
-/// whose `TempPath` deletes it on drop (cleanup owned here, upstairs).
-#[allow(clippy::too_many_arguments)]
-async fn execute_runtime(
-    store: &Arc<dyn Store + Send + Sync>,
-    worker_id: Uuid,
-    run_id: Uuid,
-    attempt: u32,
+/// The command that runs a Python/Node job through the injected runtime, and the file
+/// the runtime writes its result to. The (reused) runtime file is ensured to exist, and
+/// the handshake travels on argv (module/entry/result-file/...). The result file is a
+/// `tempfile` whose `TempPath` deletes it on drop (cleanup owned here, upstairs).
+///
+/// With `hold`, the runtime imports the module and runs its `prepare`, then waits for
+/// the line "go" on its standard input before it calls the entrypoint. Standard input
+/// closing without that line makes it exit without having called it.
+fn runtime_command(
     lang: Lang,
     module: &str,
     entry: &str,
-    env: &HashMap<String, String>,
-    timeout_sec: Option<u32>,
-    max_log_bytes: u64,
-    ctl: &RunCtl,
-) -> Result<RunOutcome> {
+    run_id: Uuid,
+    hold: bool,
+) -> Result<(Command, tempfile::TempPath)> {
     let (stem, ext, source, program) = match lang {
         Lang::Python => ("arbiter_runtime", "py", PYTHON_RUNTIME, "python3"),
         Lang::Node => ("arbiter_runtime", "js", NODE_RUNTIME, "node"),
@@ -913,17 +1061,46 @@ async fn execute_runtime(
         .arg("file")
         .arg("--protocol")
         .arg(PROTOCOL_VERSION);
+    if hold {
+        cmd.arg("--hold").arg("stdin");
+    }
+    Ok((cmd, result_path))
+}
+
+/// Run a Python/Node job through the injected runtime, start to finish, via the shared
+/// `run_subprocess` with the job's env untouched. Falls back to the raw process outcome
+/// (exit code + captured streams) if no valid result file is written.
+#[allow(clippy::too_many_arguments)]
+async fn execute_runtime(
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run_id: Uuid,
+    attempt: u32,
+    lang: Lang,
+    module: &str,
+    entry: &str,
+    env: &HashMap<String, String>,
+    timeout_sec: Option<u32>,
+    max_log_bytes: u64,
+    ctl: &RunCtl,
+) -> Result<RunOutcome> {
+    let (cmd, result_path) = runtime_command(lang, module, entry, run_id, false)?;
 
     // Env carries only the job's own variables (PYTHONPATH/NODE_PATH/...); the
     // arbiter handshake travels on argv, so we never pollute the user's env.
     let raw =
         run_subprocess(store, worker_id, run_id, attempt, cmd, env, timeout_sec, max_log_bytes, ctl)
             .await?;
+    Ok(runtime_outcome(raw, &result_path).await)
+}
 
-    match tokio::fs::read(&result_path).await {
+/// The outcome of a runtime process that has ended: its result document if it wrote a
+/// valid one, the plain process outcome otherwise.
+async fn runtime_outcome(raw: CommandRunOutput, result_path: &std::path::Path) -> RunOutcome {
+    match tokio::fs::read(result_path).await {
         Ok(bytes) => match serde_json::from_slice::<RuntimeResult>(&bytes) {
-            Ok(res) => Ok(synthesize_runtime_result(res, raw)),
-            Err(e) => Ok(RunOutcome {
+            Ok(res) => synthesize_runtime_result(res, raw),
+            Err(e) => RunOutcome {
                 status: Some(ResultStatus::Failed),
                 exit_code: Some(raw.exit_code),
                 stdout: raw.stdout,
@@ -931,11 +1108,54 @@ async fn execute_runtime(
                 error: Some(format!("invalid runtime result document: {e}")),
                 error_media_type: Some("text/plain".to_string()),
                 ..Default::default()
-            }),
+            },
         },
         // No result file: the child died before reporting -> fall back to the plain
         // process outcome (carries timeout/transport errors and captured streams).
-        Err(_) => Ok(process_outcome(raw)),
+        Err(_) => process_outcome(raw),
+    }
+}
+
+/// A runtime process started ahead of its run's time, which waits to be told to go.
+///
+/// Nothing it writes reaches the store while it waits: its output collects in memory and
+/// becomes the run's first output once the run has started. A held process that is never
+/// released therefore leaves no trace on a run that was not started here.
+struct HeldChild {
+    spawned: Spawned,
+    stdin: tokio::process::ChildStdin,
+    result_path: tempfile::TempPath,
+}
+
+/// Starts the runtime for a run that is armed, held before its entrypoint.
+fn hold_runtime(
+    lang: Lang,
+    module: &str,
+    entry: &str,
+    env: &HashMap<String, String>,
+    run_id: Uuid,
+) -> Result<HeldChild> {
+    let (cmd, result_path) = runtime_command(lang, module, entry, run_id, true)?;
+    let mut spawned = spawn_child(cmd, env, Some(std::process::Stdio::piped()))?;
+    let stdin = spawned.child.stdin.take().ok_or_else(|| {
+        ArbiterError::ExecutionError("the held process has no standard input".to_string())
+    })?;
+    Ok(HeldChild { spawned, stdin, result_path })
+}
+
+impl HeldChild {
+    /// Tells the process to go. `None` if it is no longer there to be told, in which case
+    /// what is left of it has been cleared away.
+    async fn release(mut self) -> Option<(Spawned, tempfile::TempPath)> {
+        use tokio::io::AsyncWriteExt as _;
+        let alive = matches!(self.spawned.child.try_wait(), Ok(None));
+        if alive && self.stdin.write_all(b"go\n").await.is_ok() && self.stdin.flush().await.is_ok() {
+            // Closing its standard input: the one line is all it is given.
+            drop(self.stdin);
+            return Some((self.spawned, self.result_path));
+        }
+        self.spawned.discard().await;
+        None
     }
 }
 
@@ -983,24 +1203,37 @@ fn synthesize_runtime_result(res: RuntimeResult, raw: CommandRunOutput) -> RunOu
 // TODO: such as ssh config, pg/mysql etc, docker, kubernetes, etc.
 // TODO: config setups are separate and can be shared between jobs, also tested on the UI side, as test connecting to db for a db job config, etc.
 // TODO: This can conveniently cover real world use cases like running DB backups, calling webhooks, running remote jobs etc.
-// TODO: "preload" runners/setup while a run is armed, e.g. docker images, ssh connections, db connections, authentication steps, etc. (Runs are claimed ahead of their time and held until it, see hold_until_due; what is prepared so far is the secret lookups.)
-/// Spawn a prepared subprocess command, apply the job env, optionally enforce a
-/// timeout, and capture stdout/stderr into a `CommandRunOutput`. Shared by the
-/// shell, python, and node runners so they map onto the same success/failure path.
-#[allow(clippy::too_many_arguments)]
-async fn run_subprocess(
-    store: &Arc<dyn Store + Send + Sync>,
-    worker_id: Uuid,
-    run_id: Uuid,
-    attempt: u32,
+// TODO: more to set up while a run is armed (see `Warm`): docker images, ssh connections, authentication steps, the connection of an http request.
+/// A started child process with its output being collected in memory.
+struct Spawned {
+    child: tokio::process::Child,
+    out_buf: Arc<Mutex<Vec<u8>>>,
+    err_buf: Arc<Mutex<Vec<u8>>>,
+    out_reader: tokio::task::JoinHandle<()>,
+    err_reader: tokio::task::JoinHandle<()>,
+}
+
+impl Spawned {
+    /// Stops the process with everything it started, and drops its output.
+    async fn discard(mut self) {
+        kill_process_tree(&mut self.child).await;
+        self.out_reader.abort();
+        self.err_reader.abort();
+    }
+}
+
+/// Starts a prepared command with the job's env and begins collecting its output.
+/// `stdin` is left as the command has it when `None`.
+fn spawn_child(
     mut cmd: Command,
     env: &HashMap<String, String>,
-    timeout_sec: Option<u32>,
-    max_log_bytes: u64,
-    ctl: &RunCtl,
-) -> Result<CommandRunOutput> {
+    stdin: Option<std::process::Stdio>,
+) -> Result<Spawned> {
     for (k, v) in env {
         cmd.env(k, v);
+    }
+    if let Some(stdin) = stdin {
+        cmd.stdin(stdin);
     }
 
     // The child leads a process group of its own, so that a timeout can kill it together
@@ -1025,6 +1258,44 @@ async fn run_subprocess(
     let err_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let out_reader = spawn_pipe_reader(child.stdout.take(), out_buf.clone());
     let err_reader = spawn_pipe_reader(child.stderr.take(), err_buf.clone());
+    Ok(Spawned { child, out_buf, err_buf, out_reader, err_reader })
+}
+
+/// Spawn a prepared subprocess command, apply the job env, optionally enforce a
+/// timeout, and capture stdout/stderr into a `CommandRunOutput`. Shared by the
+/// shell, python, and node runners so they map onto the same success/failure path.
+#[allow(clippy::too_many_arguments)]
+async fn run_subprocess(
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run_id: Uuid,
+    attempt: u32,
+    cmd: Command,
+    env: &HashMap<String, String>,
+    timeout_sec: Option<u32>,
+    max_log_bytes: u64,
+    ctl: &RunCtl,
+) -> Result<CommandRunOutput> {
+    let spawned = spawn_child(cmd, env, None)?;
+    supervise(spawned, store, worker_id, run_id, attempt, timeout_sec, max_log_bytes, ctl).await
+}
+
+/// Sees a started child through to its end: passes its output on to the store as it
+/// arrives, enforces the timeout, and stops it when the worker has to stop. The timeout
+/// counts from here, which for a process held ahead of its run is the moment it was
+/// released.
+#[allow(clippy::too_many_arguments)]
+async fn supervise(
+    spawned: Spawned,
+    store: &Arc<dyn Store + Send + Sync>,
+    worker_id: Uuid,
+    run_id: Uuid,
+    attempt: u32,
+    timeout_sec: Option<u32>,
+    max_log_bytes: u64,
+    ctl: &RunCtl,
+) -> Result<CommandRunOutput> {
+    let Spawned { mut child, out_buf, err_buf, out_reader, err_reader } = spawned;
 
     // Append newly-captured output to the store as append-only chunks while the process runs,
     // so a live run view updates as it goes. One seq counter across both streams preserves
@@ -1461,8 +1732,61 @@ fn db_outcome(result: std::result::Result<u64, DbExecError>) -> RunOutcome {
     }
 }
 
+fn pg_options(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    database: &str,
+) -> sqlx::postgres::PgConnectOptions {
+    sqlx::postgres::PgConnectOptions::new()
+        .host(host)
+        .port(port)
+        .username(username)
+        .password(password)
+        .database(database)
+}
+
+fn mysql_options(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    database: &str,
+) -> sqlx::mysql::MySqlConnectOptions {
+    sqlx::mysql::MySqlConnectOptions::new()
+        .host(host)
+        .port(port)
+        .username(username)
+        .password(password)
+        .database(database)
+}
+
+/// Runs the query on an open connection and closes it. Success is the rows affected
+/// (result-set capture is a future enhancement).
+async fn pg_run(
+    mut conn: sqlx::postgres::PgConnection,
+    query: &str,
+) -> std::result::Result<u64, sqlx::Error> {
+    use sqlx::Connection as _;
+    let result = sqlx::query(query).execute(&mut conn).await;
+    let _ = conn.close().await;
+    result.map(|r| r.rows_affected())
+}
+
+async fn mysql_run(
+    mut conn: sqlx::mysql::MySqlConnection,
+    query: &str,
+) -> std::result::Result<u64, sqlx::Error> {
+    use sqlx::Connection as _;
+    let result = sqlx::query(query).execute(&mut conn).await;
+    let _ = conn.close().await;
+    result.map(|r| r.rows_affected())
+}
+
 // DB runners: connect to the target database with the resolved password and run the
-// query. Success reports rows affected (result-set capture is a future enhancement).
+// query. The timeout covers both. A run that was armed may arrive with the connection
+// already open (see `Warm`), and then only the query is left for its time.
 #[allow(clippy::too_many_arguments)]
 async fn execute_pgsql_query(
     worker_id: Uuid,
@@ -1476,17 +1800,10 @@ async fn execute_pgsql_query(
     timeout_sec: Option<u32>,
 ) -> Result<RunOutcome> {
     use sqlx::Connection as _;
-    let opts = sqlx::postgres::PgConnectOptions::new()
-        .host(host)
-        .port(port)
-        .username(username)
-        .password(password)
-        .database(database);
+    let opts = pg_options(host, port, username, password, database);
     let exec = async move {
-        let mut conn = sqlx::postgres::PgConnection::connect_with(&opts).await?;
-        let result = sqlx::query(query).execute(&mut conn).await;
-        let _ = conn.close().await;
-        result.map(|r| r.rows_affected())
+        let conn = sqlx::postgres::PgConnection::connect_with(&opts).await?;
+        pg_run(conn, query).await
     };
     tracing::debug!("{worker_id}: pgsql run {run_id} -> {host}:{port}/{database}");
     Ok(db_outcome(run_with_timeout(timeout_sec, exec).await))
@@ -1505,17 +1822,10 @@ async fn execute_mysql_query(
     timeout_sec: Option<u32>,
 ) -> Result<RunOutcome> {
     use sqlx::Connection as _;
-    let opts = sqlx::mysql::MySqlConnectOptions::new()
-        .host(host)
-        .port(port)
-        .username(username)
-        .password(password)
-        .database(database);
+    let opts = mysql_options(host, port, username, password, database);
     let exec = async move {
-        let mut conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
-        let result = sqlx::query(query).execute(&mut conn).await;
-        let _ = conn.close().await;
-        result.map(|r| r.rows_affected())
+        let conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        mysql_run(conn, query).await
     };
     tracing::debug!("{worker_id}: mysql run {run_id} -> {host}:{port}/{database}");
     Ok(db_outcome(run_with_timeout(timeout_sec, exec).await))

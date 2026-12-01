@@ -81,8 +81,9 @@ environment (which carries only their own vars, e.g. `PYTHONPATH`) and nothing l
 grandchild processes the task may spawn:
 ```
 --module M  --entry E (default run)  --result-file PATH  --run-id ID
---transport file  --protocol N
+--transport file  --protocol N  [--hold stdin]
 ```
+`--hold stdin` starts the process ahead of the run's time (see "Lifecycle and modes").
 Rationale: the handshake is non-sensitive and fixed-size, so argv is clean; **secrets** are
 a *separate* payload that will travel in a `0600` file or over the socket (P2/§13), never
 argv/env. A larger payload can later move behind `--input <file>` without changing the
@@ -115,7 +116,16 @@ else json-able as-is, else public `__dict__`, else `str`. Node: value as-is via
 ### Lifecycle and modes
 - `prepare(ctx)` -- prearm hook (warm imports, DB pools, auth). `run(ctx)` -- fire time.
 - **One-shot (file, v1):** spawn -> `prepare?()` -> `run()` -> result -> exit. `prepare`
-  runs inline (no real prearm yet).
+  runs inline.
+- **Held one-shot (file, implemented):** for a run claimed ahead of its time (a job with
+  a lead, see FOLLOWUPS.md section 2). The worker spawns the runtime with `--hold stdin`
+  while the run is armed: it imports the module, runs `prepare?()`, resolves the
+  entrypoint, then waits for the line `go` on standard input. The worker writes it at
+  the run's time and closes the pipe; `run()` follows at once. Standard input closing
+  without `go` means the run is not this process's to do: it exits without calling the
+  entrypoint and without a result document. One process per run, as in one-shot; it is
+  not kept for the next run. Standard input is the one channel a spawned child always
+  has, which is why it carries the signal before a socket transport exists.
 - **Resident (socket, later):** worker spawns the runtime *ahead* of fire time; it runs
   `prepare()` then idles on the open socket; at fire time the worker sends `run` and gets
   the result back, staying warm for the next fire. Same Layer B/C code, duplex transport.
@@ -151,7 +161,8 @@ explicit `Retryable`), HTTP 408/425/429/5xx + transport errors, shell `exit 75`
   lifecycle (`prepare` inline). Conformance + full-flow.
 - **P2 data model (done):** structured outcome columns (text + media type) + per-job retry
   with jittered backoff strategies. Conformance `outcome::*`/`retry::*`, full-flow retry.
-- **P2 remainder (planned):** `socket` transport + resident mode -> prearm; event stream
+- **Prearm (done):** the held one-shot mode, `--hold stdin`.
+- **P2 remainder (planned):** `socket` transport + resident mode (warm across runs); event stream
   (`ARBITER_EVENTS_FILE`) for logs/progress/heartbeat + `last_heartbeat`/`progress` columns
   + reaper heartbeat.
 - **P3:** published pip/npm SDK packages; richer `ctx` (params, secrets, artifacts).

@@ -100,13 +100,34 @@ Differentiator vs Cronicle, which sets up inline.
     working against it as long as no job has a lead, which only a new node can set.
   - Measured locally (shell job, database on the same machine): prepared runs started 3
     to 14 ms after their time, unprepared ones 12 ms on average. With nothing to prepare
-    there is nothing to gain; the stages below are where the time is.
-- `[PLANNED]` Second stage: warm what is slow. Database runners open their connection
-  while armed and only run the query at the time. Python and Node runs start the
-  interpreter, import the module and run `prepare()` while armed, and wait for a go
-  signal (RUNNER_RESULT_PROTOCOL.md, "Lifecycle and modes"). Then HTTP (name lookup and
-  connection), and per-config pools once shared runner configs exist: prearm becomes
-  "ensure the pooled connection is ready" rather than a fresh open each time.
+    there is nothing to gain; the second stage is where the time is.
+- `[DONE]` Second stage: warm what is slow, while the run is armed.
+  - Python and Node: the interpreter is started ahead with `--hold stdin`. It imports
+    the module, runs `prepare()`, resolves the entrypoint and waits for the line "go"
+    on standard input, which the worker writes once the store has made the run running.
+    The timeout counts from there. Output written while it waits reaches the store only
+    once the run has started, so a held process leaves no trace on a run that is not
+    started here; it is stopped, with everything it started, when the run is cancelled,
+    given back or taken away.
+  - PostgreSQL and MySQL: the connection is opened ahead, and only the query is left
+    for the run's time.
+  - Setting up is given no longer than the wait, and its failure decides nothing. A
+    connection that could not be opened, or a held process that ended early (a
+    `prepare()` that raised), sends the run down the unprepared path at its time, where
+    it gets the try it would have had anyway. A `prepare()` with side effects can
+    therefore run twice in that case.
+  - Measured locally with a Node job whose `prepare()` takes 800 ms: with a 20 second
+    lead the entrypoint was called 10 and 23 ms after the run's time, without a lead
+    887 and 893 ms after it.
+  - `worker/tests/prearm.rs`: Node and Python prepared ahead and called on time, the
+    second try after a failed `prepare()`, a held process stopped on cancel, and a
+    query that finds its connection opened ahead (needs `ARBITER_TEST_DATABASE_URL`).
+  - `[PLANNED]` Left open. HTTP jobs (name lookup and connection). Per-config pools once
+    shared runner configs exist: prearm becomes "ensure the pooled connection is ready"
+    rather than a fresh open each time. A worker learns that an armed run was cancelled
+    only at the run's time, so a held process lives until then. A connection opened
+    ahead that has gone bad by the run's time fails the query as a retryable error; it
+    is not checked first, which would cost the round trip this saves.
 - `[PLANNED]` Use the window: a setup failure found ahead of the time could apply the
   misfire or retry policy instead of firing into failure. Today the failure is only
   retried at the time.

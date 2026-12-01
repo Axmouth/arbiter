@@ -33,6 +33,7 @@ libc = "0.2"
 
 [dev-dependencies]
 arbiter-store-sqlite = { path = "../store-sqlite" }
+arbiter-store-pg = { path = "../store-pg" }
 arbiter-secrets = { path = "../secrets" }
 wiremock = "0.6"
 tokio = { version = "1", features = ["full", "test-util"] }
