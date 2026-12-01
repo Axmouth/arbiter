@@ -3,4 +3,4 @@
 /**
  * Number of runs in each state, for the runs a filter covers.
  */
-export type RunCounts = { queued: number, running: number, succeeded: number, failed: number, cancelled: number, };
+export type RunCounts = { queued: number, armed: number, running: number, succeeded: number, failed: number, cancelled: number, };

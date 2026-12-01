@@ -9,6 +9,11 @@ export type CreateJobRequest = { name: string, scheduleCron: string | null, runn
  */
 retry: RetryConfig | null, 
 /**
+ * Seconds before its time that a run may be claimed and prepared (default 0: when
+ * due). See `JobSpec::prearm_secs`.
+ */
+prearmSecs: number | null, 
+/**
  * Optional initial environment variables for the job's runner.
  */
 env: { [key in string]?: string } | null, };

@@ -77,22 +77,50 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
 
 ## 2. Prearming (priority feature)
 
-- `[PLANNED]` Prepare slow per-run ceremony (SSH handshake, DB connect, HTTP auth token,
-  docker pull) *ahead* of the scheduled instant, then fire precisely on time with no
-  setup latency. (Seeded in `worker/src/lib.rs:170-171`.)
+Prepare slow per-run ceremony (SSH handshake, DB connect, HTTP auth token, docker pull)
+*ahead* of the scheduled instant, then fire precisely on time with no setup latency.
+Differentiator vs Cronicle, which sets up inline.
 
-  Design shape (build on the proven core, not before it):
-  - Claim window: claim where `scheduled_for - prearm_lead <= now`; prepare, then fire at
-    `scheduled_for` via a local timer.
-  - Run lifecycle gains a phase: `queued -> armed/preparing -> running -> terminal`
-    (do not overload `running`).
-  - Reaper extends: an armed run whose worker dies mid-prep must be recoverable with the
-    same fence logic. Needs conformance coverage for the armed state.
-  - Pairs with shared runner configs (below): prearm becomes "ensure the pooled
-    connection is ready" against a warm per-config pool, not a fresh open each time.
-  - Failure handling: prearm gives a window to detect setup failure before the fire
-    instant and apply the misfire policy instead of firing into failure.
-  - Differentiator vs Cronicle, which sets up inline.
+- `[DONE]` First stage: the mechanism. A job has a lead (`jobs.prearm_secs`, 0 to 30,
+  default 0; `prearmSecs` in the API, "Prepare ahead" on the job form). `claim_job_runs`
+  hands out runs that are due (running, as before) and runs within their job's lead of
+  being due (`armed`: owned by the worker, no start time). The worker resolves the run's
+  secret references, waits for the time on a local timer, asks the store to make the run
+  running (`start_armed_run`) and starts it only on a yes.
+  - The run lifecycle has the extra phase: `queued -> armed -> running -> terminal`.
+    `armed` counts against the job's concurrency limit, takes one of the worker's places,
+    can be cancelled, and is removed with the job's other upcoming runs.
+  - Reaper and stop: an armed run is requeued with the running ones when its worker is
+    declared dead or hands its runs back. A worker that is told to stop gives an armed
+    run back at once (`unarm_run`) instead of starting it, so another worker can.
+  - A lookup that fails ahead of time is made again at the run's time and only then
+    decides the run. Claiming early never fails a run that would have worked.
+  - Conformance group `prearm` (12 cases, both backends), `worker/tests/prearm.rs`.
+  - Migration `0002_prearm` on both backends, additive: nodes of the previous build keep
+    working against it as long as no job has a lead, which only a new node can set.
+  - Measured locally (shell job, database on the same machine): prepared runs started 3
+    to 14 ms after their time, unprepared ones 12 ms on average. With nothing to prepare
+    there is nothing to gain; the stages below are where the time is.
+- `[PLANNED]` Second stage: warm what is slow. Database runners open their connection
+  while armed and only run the query at the time. Python and Node runs start the
+  interpreter, import the module and run `prepare()` while armed, and wait for a go
+  signal (RUNNER_RESULT_PROTOCOL.md, "Lifecycle and modes"). Then HTTP (name lookup and
+  connection), and per-config pools once shared runner configs exist: prearm becomes
+  "ensure the pooled connection is ready" rather than a fresh open each time.
+- `[PLANNED]` Use the window: a setup failure found ahead of the time could apply the
+  misfire or retry policy instead of firing into failure. Today the failure is only
+  retried at the time.
+- Known limits of the first stage:
+  - The lead is at most 30 seconds because the scheduler creates runs 60 seconds ahead.
+  - The run starts by the worker's clock, and one store round trip after the timer fires.
+  - A worker that crashes while it holds an armed run delays that run until the worker
+    is declared dead. Unprepared, another worker would have taken it on time. `[IDEA]`
+    let other workers take over an armed run that is overdue by more than a moment.
+  - The configuration is fixed when the run is armed: an edit to the job inside the lead
+    reaches the next run.
+  - `[IDEA]` Whether new jobs should get a lead by default, and a global default that a
+    job overrides. Off by default for now: it changes when runs are claimed, and holds
+    a worker's place for the length of the lead.
 
 ## 3. Runners + shared configs
 
@@ -442,7 +470,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[DONE]` Live log streaming view + run detail (the run page).
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
 - `[PLANNED]` Import/export of job definitions.
-- `[PLANNED]` Surface prearm/armed status and misfire/retry config once those land.
+- `[DONE]` An armed run reads "Ready" and can be cancelled; the job form and page have
+  the lead. `[PLANNED]` No filter or count of its own for the state, and the run page does
+  not say which worker holds it.
 - `[PLANNED]` Retention: a settings control for the window (`run_retention_days` /
   `prune_interval_secs`) and a manual "prune now" action. Backend is ready:
   `POST /api/v1/runs/prune?older_than_days=N` returns the count pruned.

@@ -13,4 +13,11 @@ maxConcurrency: number, misfirePolicy: MisfirePolicy,
  * Retry config. `max_attempts = 1` means no retry. A `retryable` run is requeued
  * with a backoff (jittered) until attempts are exhausted, then it fails.
  */
-maxAttempts: number, backoffStrategy: BackoffStrategy, backoffBaseSecs: number, backoffCapSecs: number, };
+maxAttempts: number, backoffStrategy: BackoffStrategy, backoffBaseSecs: number, backoffCapSecs: number, 
+/**
+ * How many seconds before its time a run of this job may be claimed, so that the
+ * worker has done its preparation by then and starts the run on time instead of
+ * starting to prepare at that time. 0 = not ahead: the run is claimed when due. At
+ * most [`MAX_PREARM_SECS`].
+ */
+prearmSecs: number, };

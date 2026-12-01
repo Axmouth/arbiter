@@ -25,7 +25,7 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **188 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **212 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
@@ -40,6 +40,17 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 ## Jobs and scheduling
 
 - Cron jobs (`croner`), per-job enable/disable, ad-hoc "run now".
+- **Prearming, first stage:** a job can be given a lead of up to 30 seconds ("Prepare
+  ahead" on the job form, `prearmSecs` in the API, 0 by default). A worker then claims
+  each run that long before its time. The run is `armed`: it belongs to the worker, which
+  looks up the values behind its secret references and starts it when the time comes,
+  after the store has confirmed it is still the worker's to start. An armed run counts
+  against the job's concurrency limit and takes one of the worker's places. It can be
+  cancelled, is given back at once by a worker that is told to stop, and is requeued like
+  a running run when its worker dies. A lookup that fails ahead of time is made again at
+  the run's time, so claiming early never fails a run that would have worked. In the
+  interface an armed run reads "Ready". Connections and interpreters are not warmed yet
+  (see FOLLOWUPS.md, section 2).
 - **Event-driven scheduler:** leader materializes due/imminent fires (60s lookahead), plans
   to the next un-materialized fire, sleeps until then capped by a configurable backstop
   (default 180s, jittered), and replans immediately on a job-change notification. Followers
@@ -216,7 +227,7 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 188 backend conformance cases (both backends).
+- `arbiter-store-tests`: 212 backend conformance cases (both backends).
 - Migration tests per backend: an empty database, a second start, several starts at
   once, a database from a newer build, and for PostgreSQL a database made by the first
   released init script ending in the schema of a new one.

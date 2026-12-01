@@ -76,16 +76,21 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 // Label and status-mark class for each run state.
 export const runStates: Record<JobRunState, { label: string; mark: string }> = {
   queued: { label: 'Queued', mark: 'q' },
+  // A worker has taken the run ahead of its time and starts it when the time comes. It
+  // looks like a queued run, which is what it still is to whoever is waiting for it.
+  armed: { label: 'Ready', mark: 'q' },
   running: { label: 'Running', mark: 'run' },
   succeeded: { label: 'Succeeded', mark: 'ok' },
   failed: { label: 'Failed', mark: 'bad' },
   cancelled: { label: 'Cancelled', mark: 'off' },
 }
 
+// The states offered as filters. A run is ready (armed) for a few seconds at most, so it
+// has no filter of its own; it is counted with all runs.
 export const runStateOrder: JobRunState[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled']
 
 export function isActive(state: JobRunState): boolean {
-  return state === 'queued' || state === 'running'
+  return state === 'queued' || state === 'armed' || state === 'running'
 }
 
 // Time a run took, or has taken so far when it is still running. Null before it starts.

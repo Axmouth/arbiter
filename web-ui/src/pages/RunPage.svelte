@@ -101,6 +101,7 @@
 
   const emptyText = $derived.by(() => {
     if (run?.state === 'queued') return 'Waiting for a worker to pick this run up'
+    if (run?.state === 'armed') return 'A worker has this run ready and starts it at its time'
     if (run?.state === 'running') return 'No output yet'
     return 'This run wrote no output'
   })
@@ -178,7 +179,7 @@
         <a class="btn" href="/jobs/{run.jobId}">View job</a>
         {#if !canWrite()}
           <!-- Viewers can neither cancel nor start runs. -->
-        {:else if run.state === 'queued'}
+        {:else if run.state === 'queued' || run.state === 'armed'}
           <button class="btn danger" type="button" onclick={cancel} disabled={busy}>Cancel run</button>
         {:else if run.state !== 'running'}
           <button class="btn solid" type="button" onclick={runAgain} disabled={busy}>

@@ -16,7 +16,7 @@
     streams,
   } from '../lib/api'
   import { tidy } from '../lib/cron.svelte'
-  import { formatDuration, formatSpan, misfireLabel, retryLabel, runDurationMs } from '../lib/format'
+  import { formatDuration, formatSpan, misfireLabel, plural, retryLabel, runDurationMs } from '../lib/format'
   import { refreshNames, workerName } from '../lib/names.svelte'
   import { polled } from '../lib/poll.svelte'
   import { navigate } from '../lib/router.svelte'
@@ -207,6 +207,10 @@
           {/if}
           <dt>Concurrency</dt>
           <dd class="m">{spec.maxConcurrency}</dd>
+          {#if spec.prearmSecs > 0}
+            <dt>Prepared ahead</dt>
+            <dd>{plural(spec.prearmSecs, 'second')} before each run</dd>
+          {/if}
           <dt>Misfire policy</dt>
           <dd>{misfireLabel(spec.misfirePolicy)}</dd>
           <dt>If a run fails</dt>
