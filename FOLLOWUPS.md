@@ -522,13 +522,27 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
     and on a migration that was added without being recorded.
   - SQLite files from before migrations carry no record of their schema and are refused.
     No node runs on SQLite yet, so only leftovers of tests are affected.
+  - `[PLANNED]` Migration-aware nodes (raised 2026-12-01). Today the first upgraded node
+    applies its migrations at once, whatever else is connected, and a node of the
+    previous build carries on against a schema it was not written for. Nothing checks
+    that a migration is safe for it. Shape:
+    - Every node reports the newest migration its build knows, with its liveness. Only
+      worker-role nodes send a heartbeat today, so api-only and scheduler-only nodes
+      have to be covered first.
+    - Each migration states whether builds without it can keep working. Additive
+      changes can; a renamed or dropped column cannot.
+    - A node holding a migration that connected older nodes cannot live with does not
+      apply it. It waits, and says so in its log, through the API and in the interface,
+      naming the nodes in the way and what would let it proceed. It applies the
+      migration once they have stopped, or when an admin tells it to go ahead.
+    - Older nodes can see that a newer one is waiting and say so too.
+    Until this exists a migration has to be safe for the previous build on its own: add
+    first, switch behaviour on through data, remove in a later release.
   - `[PLANNED]` Left open. No way to turn the automatic step off, to see what would be
-    applied, or to apply it from the CLI ahead of a deployment. Nothing checks that a
-    migration is safe while nodes of the previous build are still running, which a
-    rolling upgrade needs (add first, remove in a later release). No downgrade path
-    other than restoring a backup. The database user needs the right to change the
-    schema, and on PostgreSQL older than 13 creating the `uuid-ossp` extension in an
-    empty database needs a superuser.
+    applied, or to apply it from the CLI ahead of a deployment. No downgrade path other
+    than restoring a backup. The database user needs the right to change the schema, and
+    on PostgreSQL older than 13 creating the `uuid-ossp` extension in an empty database
+    needs a superuser.
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).
