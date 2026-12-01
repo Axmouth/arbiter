@@ -25,6 +25,8 @@
   const PREVIEW_DELAY_MS = 300 // pause in typing before the schedule preview is requested
   const PREVIEW_COUNT = 5
   const DEFAULT_LATE_SECONDS = 600
+  // The server's limit (MAX_PREARM_SECS): runs exist about a minute before they are due.
+  const MAX_PREPARE_AHEAD_SECS = 30
 
   let loading = $state(untrack(() => id !== null))
   let loadError = $state<string | null>(null)
@@ -35,6 +37,7 @@
   let cron = $state('')
   let runner = $state<RunnerType>('shell')
   let maxConcurrency = $state(1)
+  let prearmSecs = $state(0)
   let misfire = $state<MisfireKind>('runImmediately')
   let lateSeconds = $state(DEFAULT_LATE_SECONDS)
 
@@ -77,6 +80,7 @@
     name = job.name
     cron = text(job.scheduleCron)
     maxConcurrency = job.maxConcurrency
+    prearmSecs = job.prearmSecs
     misfire = misfireKind(job.misfirePolicy)
     lateSeconds = misfireLateSeconds(job.misfirePolicy) ?? DEFAULT_LATE_SECONDS
     maxAttempts = job.maxAttempts
@@ -239,6 +243,7 @@
         scheduleCron: optional(cron),
         runnerConfig: runnerConfig(),
         maxConcurrency: Math.max(1, Math.floor(maxConcurrency)),
+        prearmSecs: Math.min(MAX_PREPARE_AHEAD_SECS, Math.max(0, Math.floor(prearmSecs))),
         misfirePolicy: misfirePolicy(),
         retry: {
           maxAttempts: Math.max(1, Math.floor(maxAttempts)),
@@ -467,6 +472,24 @@
               <input class="in" id="job-late" type="number" min="1" step="1" required bind:value={lateSeconds} />
             </div>
           {/if}
+          <div class="fld">
+            <label for="job-prepare">Prepare ahead (seconds)</label>
+            <input
+              class="in"
+              id="job-prepare"
+              type="number"
+              min="0"
+              max={MAX_PREPARE_AHEAD_SECS}
+              step="1"
+              required
+              aria-describedby="job-prepare-hint"
+              bind:value={prearmSecs}
+            />
+            <div class="hint" id="job-prepare-hint">
+              A worker takes each run this long before its time and gets it ready, so the run
+              starts on time. 0 = nothing is done until the run is due. At most {MAX_PREPARE_AHEAD_SECS}.
+            </div>
+          </div>
         </div>
 
         <h2 class="sec">If a run fails</h2>

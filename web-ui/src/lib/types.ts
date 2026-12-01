@@ -46,6 +46,7 @@ export type { DeliveryState } from '../backend-types/DeliveryState'
 export type { EventKind } from '../backend-types/EventKind'
 export type { EventPayload } from '../backend-types/EventPayload'
 export type { NotificationDelivery } from '../backend-types/NotificationDelivery'
+export type { NodesOverview } from '../backend-types/NodesOverview'
 export type { NotificationRule } from '../backend-types/NotificationRule'
 export type { UpdateNotificationRuleRequest } from '../backend-types/UpdateNotificationRuleRequest'
 

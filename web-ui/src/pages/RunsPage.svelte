@@ -59,7 +59,7 @@
   const runs = $derived(result.data?.runs ?? [])
   const at = $derived(result.data?.at ?? Date.now())
   const totalAll = $derived(
-    counts ? counts.queued + counts.running + counts.succeeded + counts.failed + counts.cancelled : 0,
+    counts ? counts.queued + counts.armed + counts.running + counts.succeeded + counts.failed + counts.cancelled : 0,
   )
   const totalShown = $derived(counts ? (stateFilter ? counts[stateFilter] : totalAll) : 0)
 

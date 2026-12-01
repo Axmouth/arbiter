@@ -141,6 +141,7 @@ fn every_minute_job() -> JobSpec {
             timeout_sec: None,
         },
         max_concurrency: 1,
+        prearm_secs: 0,
         misfire_policy: MisfirePolicy::RunImmediately,
         max_attempts: 1,
         backoff_strategy: BackoffStrategy::Exponential,

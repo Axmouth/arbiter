@@ -11,6 +11,7 @@ import type {
   JobSpec,
   ListRunsQuery,
   NodeKeyResponse,
+  NodesOverview,
   NotificationDelivery,
   NotificationRule,
   RotateKekResponse,
@@ -135,6 +136,13 @@ export const getRunLogs = (runId: string, query: { after?: number; before?: numb
 
 // Workers
 export const listWorkers = () => request<WorkerRecord[]>('GET', '/api/v1/workers')
+
+// Every node, whatever its roles, and any upgrade that is waiting for older nodes to stop.
+export const getNodes = () => request<NodesOverview>('GET', '/api/v1/nodes')
+// Lets a waiting node change the database although older nodes are running; null takes
+// that back. For the platform owner.
+export const allowUpgrade = (migration: number | null) =>
+  request<NodesOverview>('POST', '/api/v1/nodes/upgrade/allow', { body: { migration } })
 
 // Stored database connections, which pgSql and mySql jobs refer to by id. The password is
 // not stored with one: it names a secret, as "secret:<name>".

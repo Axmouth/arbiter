@@ -6,6 +6,8 @@ use arbiter_core::*;
 use sqlx::{Pool, Postgres};
 use uuid::Uuid;
 
+pub mod migrate;
+
 pub struct PgStore {
     pool: Pool<Postgres>,
     node_id: uuid::Uuid,
@@ -38,12 +40,29 @@ impl<T> UnwrapHelper<T> for Option<T> {
 }
 
 impl PgStore {
+    /// Connects to the database at `url`, after bringing its schema up to date (see
+    /// [`migrate`]). An empty database gets the whole schema this way. Every migration is
+    /// applied at once, whatever other nodes are running: for tests and tools. A node
+    /// connects through [`Self::start`].
     pub async fn new(url: &str) -> Result<Self> {
+        migrate::migrate(url).await?;
+        Self::connect(url).await
+    }
+
+    /// Connects the node `me` to the database at `url`. Its schema is brought up to date
+    /// first, which waits for as long as nodes of an older build are running that a
+    /// pending migration would break (see [`migrate`]). When this returns the node is on
+    /// record in the registry as running.
+    pub async fn start(url: &str, me: &NodeInfo) -> Result<Self> {
+        let retry_every = std::time::Duration::from_secs(NODE_REPORT_SECS);
+        migrate::migrate_when_clear(url, migrate::Plan::built_in(), me, retry_every).await?;
+        Self::connect(url).await
+    }
+
+    async fn connect(url: &str) -> Result<Self> {
         let pool = Pool::<Postgres>::connect(url)
             .await
             .map_err(|e| ArbiterError::DatabaseError(e.to_string()))?;
-        // optional: run migrations
-        // sqlx::migrate!().run(&pool).await?;
         Ok(Self {
             pool,
             node_id: uuid::Uuid::new_v4(),
@@ -107,7 +126,7 @@ impl PgStore {
             r#"
             DELETE FROM job_runs
             WHERE job_id = $1
-            AND state = 'queued'
+            AND state IN ('queued', 'armed')
             "#,
             job_id
         )
@@ -136,6 +155,7 @@ impl PgStore {
                 j.backoff_strategy,
                 j.backoff_base_secs,
                 j.backoff_cap_secs,
+                j.prearm_secs,
 
                 s.command        AS "shell_command?",
                 s.working_dir    AS "shell_working_dir?",
@@ -291,6 +311,7 @@ impl PgStore {
             backoff_strategy: r.backoff_strategy.parse()?,
             backoff_base_secs: r.backoff_base_secs as u32,
             backoff_cap_secs: r.backoff_cap_secs as u32,
+            prearm_secs: r.prearm_secs as u32,
         })
     }
 
@@ -593,6 +614,7 @@ impl JobStore for PgStore {
                 j.backoff_strategy,
                 j.backoff_base_secs,
                 j.backoff_cap_secs,
+                j.prearm_secs,
 
                 s.command        AS shell_command,
                 s.working_dir    AS shell_working_dir,
@@ -752,6 +774,7 @@ impl JobStore for PgStore {
                     backoff_strategy: r.backoff_strategy.parse()?,
                     backoff_base_secs: r.backoff_base_secs as u32,
                     backoff_cap_secs: r.backoff_cap_secs as u32,
+                    prearm_secs: r.prearm_secs as u32,
                 })
             })
             .collect()
@@ -841,7 +864,7 @@ impl RunStore for PgStore {
     async fn next_claimable_at(&self) -> Result<Option<DateTime<Utc>>> {
         let rec = sqlx::query!(
             r#"
-            SELECT MIN(jr.scheduled_for) AS next
+            SELECT MIN(jr.scheduled_for - j.prearm_secs * interval '1 second') AS next
             FROM job_runs jr
             JOIN jobs j ON j.id = jr.job_id
             WHERE jr.state = 'queued' AND j.enabled = TRUE AND j.deleted_at IS NULL
@@ -855,9 +878,12 @@ impl RunStore for PgStore {
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>> {
         let mut tx = self.pool.begin().await?;
 
+        // A run is claimable once it is due, or within its job's lead of being due
+        // (prearm_secs). Which of the two decides the state it is given in step 3.
+        //
         // Step 1: lock the jobs to claim for. The job row is the lock that makes the
         // per-job limit hold across workers: only the transaction holding it may move one
-        // of that job's runs to running, so the count taken in step 2 cannot be overtaken
+        // of that job's runs to armed or running, so the count taken in step 2 cannot be overtaken
         // by another claim. Locking the candidate runs instead (the earlier approach) let
         // two workers each lock a different run of the same job and both start theirs.
         // Checking the run's state at the update is not enough either: two claims that
@@ -868,7 +894,7 @@ impl RunStore for PgStore {
         // than waited on. NO KEY UPDATE: the scheduler's run inserts take a key-share lock
         // on the job row through the foreign key, and must not queue behind a claim.
         //
-        // The running count here only keeps full jobs from using up the limit. It is read
+        // The count of runs in progress here only keeps full jobs from using up the limit. It is read
         // from this statement's snapshot, which may predate another worker's commit, so it
         // decides nothing; step 2 counts again once the locks are held.
         let jobs: Vec<Uuid> = sqlx::query_scalar!(
@@ -876,15 +902,17 @@ impl RunStore for PgStore {
             SELECT j.id
             FROM jobs j
             JOIN (
-                SELECT job_id, MIN(scheduled_for) AS first_due
-                FROM job_runs
-                WHERE state = 'queued' AND scheduled_for <= now()
-                GROUP BY job_id
+                SELECT jr.job_id, MIN(jr.scheduled_for) AS first_due
+                FROM job_runs jr
+                JOIN jobs lead ON lead.id = jr.job_id
+                WHERE jr.state = 'queued'
+                  AND jr.scheduled_for <= now() + lead.prearm_secs * interval '1 second'
+                GROUP BY jr.job_id
             ) due ON due.job_id = j.id
             WHERE j.enabled = TRUE
               AND j.deleted_at IS NULL
               AND (SELECT COUNT(*) FROM job_runs r
-                   WHERE r.job_id = j.id AND r.state = 'running')
+                   WHERE r.job_id = j.id AND r.state IN ('running', 'armed'))
                   < GREATEST(j.max_concurrency, 1)
             ORDER BY due.first_due
             LIMIT $1
@@ -916,14 +944,15 @@ impl RunStore for PgStore {
                            PARTITION BY jr.job_id ORDER BY jr.scheduled_for
                        ) AS place
                 FROM job_runs jr
+                JOIN jobs lead ON lead.id = jr.job_id
                 WHERE jr.job_id = ANY($1)
                   AND jr.state = 'queued'
-                  AND jr.scheduled_for <= now()
+                  AND jr.scheduled_for <= now() + lead.prearm_secs * interval '1 second'
             ) c
             JOIN jobs j ON j.id = c.job_id
             WHERE c.place <= GREATEST(j.max_concurrency, 1)
                   - (SELECT COUNT(*) FROM job_runs r
-                     WHERE r.job_id = j.id AND r.state = 'running')
+                     WHERE r.job_id = j.id AND r.state IN ('running', 'armed'))
             ORDER BY c.scheduled_for
             LIMIT $2
             "#,
@@ -949,13 +978,16 @@ impl RunStore for PgStore {
                 }
             };
 
-            // Step 2: mark as running and store snapshot
+            // Step 3: hand the run to the worker with its snapshot. A due run is running
+            // from here on. One claimed ahead of its time is armed and has no start time:
+            // the worker starts it later (start_armed_run). now() is the start of this
+            // transaction throughout, so the two CASEs agree.
             let rec = sqlx::query!(
                 r#"
                 UPDATE job_runs
-                SET state = 'running',
+                SET state = CASE WHEN scheduled_for <= now() THEN 'running' ELSE 'armed' END,
                     worker_id = $2,
-                    started_at = now(),
+                    started_at = CASE WHEN scheduled_for <= now() THEN now() END,
                     config_snapshot = $3
                 WHERE id = $1 AND state = 'queued'
                 RETURNING
@@ -1017,6 +1049,65 @@ impl RunStore for PgStore {
             self.pg_notify_channel("arbiter_runs").await;
         }
         Ok(runs)
+    }
+
+    async fn start_armed_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool> {
+        // The job is checked again: it may have been disabled since the run was armed,
+        // and a run of a disabled job is not started (claims skip them too).
+        let res = sqlx::query!(
+            r#"
+            UPDATE job_runs jr
+            SET state = 'running',
+                started_at = now()
+            FROM jobs j
+            WHERE jr.id = $1
+              AND jr.worker_id = $2
+              AND jr.state = 'armed'
+              AND j.id = jr.job_id
+              AND j.enabled = TRUE
+              AND j.deleted_at IS NULL
+            "#,
+            run_id,
+            worker_id
+        )
+        .execute(&self.pool)
+        .await?;
+
+        let started = res.rows_affected() > 0;
+        if started {
+            self.pg_notify_channel("arbiter_runs").await;
+        }
+        Ok(started)
+    }
+
+    async fn unarm_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool> {
+        let requeued = sqlx::query_scalar!(
+            r#"
+            WITH requeued AS (
+                UPDATE job_runs
+                SET state = 'queued',
+                    worker_id = NULL,
+                    started_at = NULL
+                WHERE id = $1 AND worker_id = $2 AND state = 'armed'
+                RETURNING id, attempt
+            ), cleared AS (
+                DELETE FROM run_log_chunks c
+                USING requeued r
+                WHERE c.run_id = r.id AND c.attempt = r.attempt
+            )
+            SELECT COUNT(*) AS "n!" FROM requeued
+            "#,
+            run_id,
+            worker_id
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if requeued > 0 {
+            // Claimable again: wake the workers that may take it.
+            self.pg_notify_channel("arbiter_runs").await;
+        }
+        Ok(requeued > 0)
     }
 
     async fn finalize_run(
@@ -1234,7 +1325,7 @@ impl WorkerStore for PgStore {
                 SET state = 'queued',
                     worker_id = NULL,
                     started_at = NULL
-                WHERE state = 'running'
+                WHERE state IN ('running', 'armed')
                   AND worker_id IN (
                     SELECT id FROM workers
                     WHERE last_seen < now() - ($1::bigint || ' seconds')::interval
@@ -1268,7 +1359,7 @@ impl WorkerStore for PgStore {
                 SET state = 'queued',
                     worker_id = NULL,
                     started_at = NULL
-                WHERE state = 'running' AND worker_id = $1
+                WHERE state IN ('running', 'armed') AND worker_id = $1
                 RETURNING id, attempt
             ), cleared AS (
                 DELETE FROM run_log_chunks c
@@ -1975,6 +2066,28 @@ impl ApiStore for PgStore {
         self.load_jobspec_full(job_id, None).await
     }
 
+    async fn set_job_prearm(&self, job_id: Uuid, prearm_secs: u32) -> Result<()> {
+        if prearm_secs > MAX_PREARM_SECS {
+            return Err(ArbiterError::ValidationError(format!(
+                "a run can be claimed at most {MAX_PREARM_SECS} seconds ahead"
+            )));
+        }
+        let res = sqlx::query!(
+            "UPDATE jobs SET prearm_secs = $2 WHERE id = $1 AND deleted_at IS NULL",
+            job_id,
+            prearm_secs as i32
+        )
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(ArbiterError::NotFound(format!("job {} not found", job_id)));
+        }
+        self.pg_notify_channel("arbiter_jobs").await;
+        // The lead decides when the job's queued runs become claimable.
+        self.pg_notify_channel("arbiter_runs").await;
+        Ok(())
+    }
+
     async fn delete_job(&self, job_id: Uuid) -> Result<()> {
         self.invalidate_queued_runs(job_id).await?;
 
@@ -2047,7 +2160,7 @@ impl ApiStore for PgStore {
             SET state = 'cancelled',
                 exit_code = NULL
             WHERE id = $1
-              AND state IN ('queued')
+              AND state IN ('queued', 'armed')
             "#,
             run_id
         )
@@ -2056,7 +2169,7 @@ impl ApiStore for PgStore {
 
         if res.rows_affected() == 0 {
             return Err(ArbiterError::ValidationError(format!(
-                "Run {} is not in queued state or does not exist",
+                "Run {} has already started or does not exist",
                 run_id
             )));
         }
@@ -2321,6 +2434,67 @@ impl ApiStore for PgStore {
         };
 
         Ok(count)
+    }
+}
+
+#[async_trait]
+impl NodeStore for PgStore {
+    async fn report_node(&self, node: &NodeInfo) -> Result<()> {
+        let newest = migrate::Plan::built_in().newest();
+        migrate::put_node(&self.pool, node, newest, None).await?;
+        Ok(())
+    }
+
+    async fn mark_node_stopped(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE nodes SET stopped_at = now(), waiting_migration = NULL WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn list_nodes(&self) -> Result<Vec<NodeRecord>> {
+        type Row = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<i64>,
+            bool,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            r#"
+            SELECT id, display_name, hostname, roles, build, schema_version, started_at,
+                   last_seen, stopped_at, waiting_migration,
+                   (stopped_at IS NULL AND last_seen > now() - $1 * interval '1 second')
+            FROM nodes
+            ORDER BY last_seen DESC, display_name
+            "#,
+        )
+        .bind(NODE_LIVE_SECS as i32)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| NodeRecord {
+                id: r.0,
+                display_name: r.1,
+                hostname: r.2,
+                roles: r.3,
+                build: r.4,
+                schema_version: r.5 as u32,
+                started_at: r.6,
+                last_seen: r.7,
+                stopped_at: r.8,
+                waiting_migration: r.9.map(|v| v as u32),
+                live: r.10,
+            })
+            .collect())
     }
 }
 
@@ -3389,11 +3563,8 @@ mod tests {
         let (_container, url) = setup_postgres_container().await;
         eprintln!("Postgres URL: {}", url);
 
-        // SQLx doesn't create the schema for you, so run migrations:
-        sqlx::migrate!("../docker/init")
-            .run(&PgPool::connect(&url).await.unwrap())
-            .await
-            .unwrap();
+        // Connecting a store creates the schema.
+        PgStore::new(&url).await.unwrap();
 
         // Now you can run your actual code:
         let pool = PgPool::connect(&url).await.unwrap();

@@ -25,16 +25,42 @@ runner, a store method, a UI page, a config knob) updates this file in the same 
 
 - **`Store` supertrait** = `ApiStore + JobStore + RunStore + WorkerStore + SettingsStore +
   SecretStore + TenantStore + ConfigStore`. Two implementations, behind one capability-gated
-  conformance suite (`arbiter-store-tests`, **188 cases**, run per `backend::group::case`):
+  conformance suite (`arbiter-store-tests`, **216 cases**, run per `backend::group::case`):
   - **Postgres** (`store-pg`): `LISTEN`/`NOTIFY`, advisory-lock-free leader lease,
     claim under a `SKIP LOCKED` lock on the job row.
   - **SQLite** (`store-sqlite`): embedded, in-process `tokio::sync::Notify`, Uuid stored as
     16-byte blob.
 - Compile-time `sqlx::query!` with committed `.sqlx` offline caches per crate.
+- **Schema migrations**: numbered files per backend (`store-pg/migrations`,
+  `store-sqlite/migrations`), compiled into the binary and applied when a store connects,
+  each in one transaction. A node creates the schema in an empty database and upgrades an
+  existing one at start; PostgreSQL's first migration also takes over databases made by
+  the earlier init script. A database from a newer build is refused.
+- **Upgrades with older nodes still running:** every node reports to a registry (`nodes`
+  table) with the newest migration its build knows. Each migration is marked as one
+  older nodes can live with or not. A starting node applies the first kind at once and
+  holds the second kind back while a node that lacks it is running: it waits, on record
+  and in its log, and goes ahead when those nodes have stopped or the platform owner
+  allows it. The nodes in its way show a notice on every page and log a warning.
 
 ## Jobs and scheduling
 
 - Cron jobs (`croner`), per-job enable/disable, ad-hoc "run now".
+- **Prearming, first stage:** a job can be given a lead of up to 30 seconds ("Prepare
+  ahead" on the job form, `prearmSecs` in the API, 0 by default). A worker then claims
+  each run that long before its time. The run is `armed`: it belongs to the worker, which
+  looks up the values behind its secret references and starts it when the time comes,
+  after the store has confirmed it is still the worker's to start. An armed run counts
+  against the job's concurrency limit and takes one of the worker's places. It can be
+  cancelled, is given back at once by a worker that is told to stop, and is requeued like
+  a running run when its worker dies. A lookup that fails ahead of time is made again at
+  the run's time, so claiming early never fails a run that would have worked. In the
+  interface an armed run reads "Ready".
+- **Prearming, second stage:** while a run is armed the worker sets up what is slow.
+  Python and Node jobs get their interpreter started, the module imported and
+  `prepare()` run, held until the run's time; PostgreSQL and MySQL jobs get their
+  connection opened. A setup that fails is not the run's failure: the run then does it
+  all at its time, as without a lead. Shell and HTTP jobs have nothing warmed yet.
 - **Event-driven scheduler:** leader materializes due/imminent fires (60s lookahead), plans
   to the next un-materialized fire, sleeps until then capped by a configurable backstop
   (default 180s, jittered), and replans immediately on a job-change notification. Followers
@@ -163,6 +189,9 @@ at claim time:
 Base `/api/v1` (cookie-authed JWT, `AuthClaims` / `AdminRequired` extractors), auth under
 `/api`.
 
+- **Nodes:** `GET /nodes` (every node on record and any upgrade that is waiting, with the
+  nodes holding it; any signed-in user), `POST /nodes/upgrade/allow` (let a waiting node
+  go ahead, or take that back; system admin).
 - **Jobs:** `POST/GET /jobs`, `GET /jobs/stream` (SSE change pings), `GET/PUT/DELETE
   /jobs/{id}`, `GET/PUT /jobs/{id}/env`, `POST /jobs/{id}/enable|disable`, `POST
   /jobs/{id}/run`.
@@ -211,7 +240,10 @@ server enforces them: a viewer sees no control that changes anything. See its RE
 
 ## Testing
 
-- `arbiter-store-tests`: 188 backend conformance cases (both backends).
+- `arbiter-store-tests`: 216 backend conformance cases (both backends).
+- Migration tests per backend: an empty database, a second start, several starts at
+  once, a database from a newer build, and for PostgreSQL a database made by the first
+  released init script ending in the schema of a new one.
 - `arbiter-api` permission tests: the access table of `TENANCY.md`, as every role and
   scope, through the real routers on a SQLite store.
 - Deterministic scheduler + worker loop tests over mock stores with a virtual clock on tokio

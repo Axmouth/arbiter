@@ -85,6 +85,9 @@ pub struct CreateJobRequest {
     pub misfire_policy: Option<MisfirePolicy>,
     /// Optional retry policy (defaults to no retry).
     pub retry: Option<RetryConfig>,
+    /// Seconds before its time that a run may be claimed and prepared (default 0: when
+    /// due). See `JobSpec::prearm_secs`.
+    pub prearm_secs: Option<u32>,
     /// Optional initial environment variables for the job's runner.
     pub env: Option<HashMap<String, String>>,
 }
@@ -101,6 +104,8 @@ pub struct UpdateJobRequest {
     pub misfire_policy: Option<MisfirePolicy>,
     /// If present, replace the job's retry policy.
     pub retry: Option<RetryConfig>,
+    /// If present, replace how far ahead of its time a run may be claimed and prepared.
+    pub prearm_secs: Option<u32>,
     /// If present, replace the job's environment variables (replace-all).
     pub env: Option<HashMap<String, String>>,
 }

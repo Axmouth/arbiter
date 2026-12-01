@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE job_runs SET state = 'cancelled', finished_at = ? WHERE id = ? AND state IN ('queued', 'armed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "38dd2ad3ef9952fba4640ca5ad01d9fb51ed5147bccb658235c219fc4e529b76"
+}

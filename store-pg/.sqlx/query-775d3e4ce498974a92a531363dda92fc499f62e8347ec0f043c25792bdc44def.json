@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH requeued AS (\n                UPDATE job_runs\n                SET state = 'queued',\n                    worker_id = NULL,\n                    started_at = NULL\n                WHERE state IN ('running', 'armed') AND worker_id = $1\n                RETURNING id, attempt\n            ), cleared AS (\n                DELETE FROM run_log_chunks c\n                USING requeued r\n                WHERE c.run_id = r.id AND c.attempt = r.attempt\n            )\n            SELECT COUNT(*) AS \"n!\" FROM requeued\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "775d3e4ce498974a92a531363dda92fc499f62e8347ec0f043c25792bdc44def"
+}

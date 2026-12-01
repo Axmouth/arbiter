@@ -110,7 +110,17 @@ pub struct JobSpec {
     pub backoff_strategy: BackoffStrategy,
     pub backoff_base_secs: u32,
     pub backoff_cap_secs: u32,
+    /// How many seconds before its time a run of this job may be claimed, so that the
+    /// worker has done its preparation by then and starts the run on time instead of
+    /// starting to prepare at that time. 0 = not ahead: the run is claimed when due. At
+    /// most [`MAX_PREARM_SECS`].
+    pub prearm_secs: u32,
 }
+
+/// The longest a run can be claimed ahead of its time. The scheduler creates runs about a
+/// minute before they are due, so a longer lead would have nothing to claim; the margin
+/// leaves room for a scheduler that wakes late or has just taken over.
+pub const MAX_PREARM_SECS: u32 = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "camelCase", tag = "type")]
@@ -310,6 +320,10 @@ impl ExecutableConfigSnapshotMeta {
 #[ts(export)]
 pub enum JobRunState {
     Queued,
+    /// Claimed by a worker ahead of its time, which prepares it and starts it when the
+    /// time comes (see `JobSpec::prearm_secs`). Not started yet: nothing of the job has
+    /// run. It holds a place against the job's concurrency limit and one of the worker's.
+    Armed,
     Running,
     Succeeded,
     Failed,
@@ -331,6 +345,7 @@ impl fmt::Display for JobRunState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             JobRunState::Queued => "queued",
+            JobRunState::Armed => "armed",
             JobRunState::Running => "running",
             JobRunState::Succeeded => "succeeded",
             JobRunState::Failed => "failed",
@@ -346,6 +361,7 @@ impl FromStr for JobRunState {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "queued" => Ok(JobRunState::Queued),
+            "armed" => Ok(JobRunState::Armed),
             "running" => Ok(JobRunState::Running),
             "succeeded" => Ok(JobRunState::Succeeded),
             "failed" => Ok(JobRunState::Failed),
@@ -586,6 +602,7 @@ pub struct RunFilter {
 #[ts(export)]
 pub struct RunCounts {
     pub queued: u32,
+    pub armed: u32,
     pub running: u32,
     pub succeeded: u32,
     pub failed: u32,
@@ -597,6 +614,7 @@ impl RunCounts {
     pub fn set(&mut self, state: JobRunState, count: u32) {
         match state {
             JobRunState::Queued => self.queued = count,
+            JobRunState::Armed => self.armed = count,
             JobRunState::Running => self.running = count,
             JobRunState::Succeeded => self.succeeded = count,
             JobRunState::Failed => self.failed = count,
@@ -605,7 +623,7 @@ impl RunCounts {
     }
 
     pub fn total(&self) -> u32 {
-        self.queued + self.running + self.succeeded + self.failed + self.cancelled
+        self.queued + self.armed + self.running + self.succeeded + self.failed + self.cancelled
     }
 }
 
@@ -1190,7 +1208,81 @@ pub trait Store:
     + ConfigStore
     + LogStore
     + NotificationStore
+    + NodeStore
 {
+}
+
+/// What a node says about itself to the other nodes of the cluster.
+#[derive(Debug, Clone)]
+pub struct NodeInfo {
+    pub id: Uuid,
+    pub display_name: String,
+    pub hostname: String,
+    /// The roles the node runs, comma separated: `api`, `scheduler`, `worker`.
+    pub roles: String,
+    /// The version of the build.
+    pub build: String,
+}
+
+/// A node as the registry has it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NodeRecord {
+    pub id: Uuid,
+    pub display_name: String,
+    pub hostname: String,
+    pub roles: String,
+    pub build: String,
+    /// The newest schema migration the node's build knows. A node whose number is lower
+    /// than a migration cannot be assumed to work once that migration is applied.
+    pub schema_version: u32,
+    pub started_at: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    /// Set when the node stopped in an orderly way.
+    pub stopped_at: Option<DateTime<Utc>>,
+    /// The migration the node holds back because older nodes are still running, while it
+    /// waits to start. `None` for a node that is up.
+    pub waiting_migration: Option<u32>,
+    /// Whether the node counts as running: not stopped, and seen within
+    /// [`NODE_LIVE_SECS`].
+    pub live: bool,
+}
+
+/// How long after its last report a node still counts as running. A node that ends
+/// without saying so (a crash, a kill) is in other nodes' way for this long.
+pub const NODE_LIVE_SECS: u32 = 30;
+
+/// How often a node reports to the registry.
+pub const NODE_REPORT_SECS: u64 = 5;
+
+/// The setting through which an admin lets a waiting node apply a migration although
+/// older nodes are still running. Its value is the migration's number.
+pub const ALLOW_MIGRATION_SETTING: &str = "upgrade.allow_migration";
+
+/// The registry of nodes. Unlike the worker records, which only nodes with the worker
+/// role keep fresh, every node reports here, whatever its roles. It is what lets a node
+/// that carries a newer schema see whether nodes of an older build are still running.
+///
+/// The defaults do nothing, for stores that stand in for a real one in tests.
+#[async_trait]
+pub trait NodeStore {
+    /// Record that the node is running: creates or refreshes its entry, with the newest
+    /// migration the calling build knows. Clears a stop or a wait recorded earlier.
+    async fn report_node(&self, _node: &NodeInfo) -> Result<()> {
+        Ok(())
+    }
+
+    /// Record that the node has stopped, so that it is out of other nodes' way at once
+    /// rather than when its last report has aged.
+    async fn mark_node_stopped(&self, _id: Uuid) -> Result<()> {
+        Ok(())
+    }
+
+    /// Every node on record, most recently seen first.
+    async fn list_nodes(&self) -> Result<Vec<NodeRecord>> {
+        Ok(Vec::new())
+    }
 }
 
 /// A runtime, admin-settable configuration entry. Values are opaque strings;
@@ -1615,15 +1707,33 @@ pub trait JobStore {
 
 #[async_trait]
 pub trait RunStore {
-    /// Move up to `limit` due runs from queued to running under `worker_id`, oldest first,
-    /// and return them with the configuration snapshot they execute from.
+    /// Hand up to `limit` queued runs to `worker_id`, oldest first, and return them with
+    /// the configuration snapshot they execute from.
     ///
-    /// A job never has more runs in the running state than its `max_concurrency`. A due
-    /// run over that limit stays queued and is not counted against `limit`, so a job with
-    /// a backlog does not keep other jobs' runs from being claimed. The limit holds across
+    /// A run that is due becomes running. A run that is not due yet but within its job's
+    /// `prearm_secs` becomes armed: it belongs to the worker, which prepares it and calls
+    /// [`Self::start_armed_run`] when its time comes. Runs further ahead are left alone.
+    ///
+    /// A job never has more runs armed or running than its `max_concurrency`. A run over
+    /// that limit stays queued and is not counted against `limit`, so a job with a
+    /// backlog does not keep other jobs' runs from being claimed. The limit holds across
     /// workers that claim at the same moment. A run counts from its claim until it is
-    /// finalized, put off for a retry, or taken back from a worker that stopped reporting.
+    /// finalized, put off for a retry, given back, or taken back from a worker that
+    /// stopped reporting.
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>>;
+
+    /// Move a run armed by `worker_id` to running, and say whether that happened. The
+    /// worker starts the run only on `true`. `false` means the run is no longer the
+    /// worker's to start: it was cancelled, deleted with its job, or taken back, or its
+    /// job has been disabled since. In the last case the run is still armed, and the
+    /// worker gives it back with [`Self::unarm_run`].
+    async fn start_armed_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool>;
+
+    /// Put a run armed by `worker_id` back in the queue, and say whether that happened.
+    /// For a worker that will not be starting it, such as one that is stopping: another
+    /// worker can then take the run in time. Output captured while it was armed is
+    /// dropped, as for a run taken back from a dead worker.
+    async fn unarm_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool>;
 
     /// Finalize a run to a terminal state (succeeded/failed/cancelled), recording the
     /// attempt's outcome (streams, typed result/error, status, exit code).
@@ -1658,9 +1768,10 @@ pub trait RunStore {
         std::future::pending::<()>().await
     }
 
-    /// The earliest `scheduled_for` among claimable queued runs (enabled, non-deleted
-    /// jobs), or `None` if there are none. Lets a worker sleep until the next run is due
-    /// rather than polling, with the notification covering anything that appears sooner.
+    /// The earliest moment a queued run of an enabled, non-deleted job becomes claimable:
+    /// its `scheduled_for` less its job's `prearm_secs`. `None` if there are none. Lets a
+    /// worker sleep until then rather than polling, with the notification covering
+    /// anything that appears sooner.
     async fn next_claimable_at(&self) -> Result<Option<DateTime<Utc>>>;
 }
 
@@ -1681,14 +1792,14 @@ pub trait WorkerStore {
         restart_count: u32,
     ) -> Result<()>;
 
-    /// Put the running runs of every worker not seen for `dead_after_secs` back in the
-    /// queue, and return how many. A requeued run keeps its attempt number and loses the
+    /// Put the running and armed runs of every worker not seen for `dead_after_secs` back
+    /// in the queue, and return how many. A requeued run keeps its attempt number and loses the
     /// output captured so far for that attempt: it starts again from nothing, and output
     /// chunks are keyed by run, attempt and sequence, so chunks left behind would shadow
     /// the new ones.
     async fn reclaim_dead_workers_jobs(&self, dead_after_secs: u32) -> Result<u64>;
 
-    /// Put the running runs of one worker back in the queue, and return how many. For a
+    /// Put the running and armed runs of one worker back in the queue, and return how many. For a
     /// worker that is stopping and could not let its runs finish: handing them back at
     /// once lets another worker start them without waiting for the stopped worker to be
     /// declared dead. Same effect on each run as [`Self::reclaim_dead_workers_jobs`].
@@ -1769,6 +1880,10 @@ pub trait ApiStore {
     ) -> Result<JobSpec>;
 
     async fn delete_job(&self, job_id: Uuid) -> Result<()>;
+
+    /// Set how far ahead of their time the job's runs may be claimed (see
+    /// `JobSpec::prearm_secs`). Applies to runs claimed from now on.
+    async fn set_job_prearm(&self, job_id: Uuid, prearm_secs: u32) -> Result<()>;
 
     async fn create_adhoc_run(&self, job_id: Uuid) -> Result<JobRun>;
 

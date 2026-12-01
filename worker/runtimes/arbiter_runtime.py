@@ -11,6 +11,12 @@ document. User code (Layer C) only implements `run(ctx)` (and optionally
 Handshake (argv): --module M --entry E (default "run") --result-file PATH
 --run-id ID --transport file --protocol N. The process env is reserved for the
 user's own variables (e.g. PYTHONPATH); arbiter does not inject control vars.
+
+With --hold stdin the process is started ahead of the run's time: it imports the
+module, runs `prepare(ctx)` and resolves the entrypoint, then waits for the line
+"go" on standard input before calling it. Standard input closing without that
+line means the run is not to be done by this process, which then exits without
+calling the entrypoint and without a result document.
 """
 
 import dataclasses
@@ -130,6 +136,13 @@ def _call(fn, ctx):
         raise
 
 
+def _released(args):
+    """Whether the entrypoint may be called: at once, unless the process is held."""
+    if args.get("hold") != "stdin":
+        return True
+    return sys.stdin.readline().strip() == "go"
+
+
 def main():
     args = _parse_args(sys.argv[1:])
     result_file = args.get("result-file")
@@ -146,6 +159,8 @@ def main():
         if callable(prepare):
             _call(prepare, ctx)
         fn = _as_callable(getattr(module, entry))
+        if not _released(args):
+            sys.exit(0)
         output = _jsonable(_call(fn, ctx))
     except Exception as exc:  # noqa: BLE001 - report any user error structurally
         status = "failed"

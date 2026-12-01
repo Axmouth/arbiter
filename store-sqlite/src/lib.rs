@@ -3,7 +3,9 @@
 //! Uses sqlx's compile-time-checked `query!` macros. Because SQLite is dynamically
 //! typed, output columns carry explicit overrides (`id!: Uuid`, timestamps as
 //! `DateTime<Utc>`). Building offline uses the committed `.sqlx` cache; regenerate
-//! it with `cargo sqlx prepare` against a SQLite DB built from `schema.sql`.
+//! it with `cargo sqlx prepare` against a SQLite DB built from the files in `migrations/`
+//! (`sqlx migrate run --source store-sqlite/migrations`). The schema itself is described
+//! in the [`migrate`] module.
 //!
 //! Claims are a single `UPDATE ... RETURNING` under WAL + `busy_timeout`, which
 //! serializes writers correctly without SQLite's read-then-write deadlock.
@@ -32,7 +34,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use uuid::Uuid;
 
-const SCHEMA: &str = include_str!("../schema.sql");
+pub mod migrate;
 
 fn db<E: std::fmt::Display>(e: E) -> ArbiterError {
     ArbiterError::DatabaseError(e.to_string())
@@ -115,6 +117,7 @@ fn mk_job_spec(
     backoff_strategy: String,
     backoff_base_secs: i64,
     backoff_cap_secs: i64,
+    prearm_secs: i64,
 ) -> Result<JobSpec> {
     let runner_cfg = match runner_type.as_str() {
         "shell" => RunnerConfig::Shell {
@@ -158,6 +161,7 @@ fn mk_job_spec(
         backoff_strategy: BackoffStrategy::from_str(&backoff_strategy)?,
         backoff_base_secs: backoff_base_secs as u32,
         backoff_cap_secs: backoff_cap_secs as u32,
+        prearm_secs: prearm_secs as u32,
     })
 }
 
@@ -191,9 +195,19 @@ pub struct SqliteStore {
     deliveries_notify: std::sync::Arc<tokio::sync::Notify>,
 }
 
+/// One opening at a time within the process. Stores opened together on the same new file
+/// otherwise fail: some get "database is locked" at once, without `busy_timeout` being
+/// waited out (seen with sixteen at a time; setting up a new file in WAL mode is the
+/// likely step), and those that got through would each find the file empty and try to
+/// create the schema. Other processes are not covered: the embedded backend is for a
+/// single node.
+static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 impl SqliteStore {
-    /// Open (creating if needed) a SQLite store at `path` and apply the schema.
+    /// Opens the SQLite store at `path`, creating the file if needed, and brings its
+    /// schema up to date (see [`migrate`]).
     pub async fn connect(path: &str) -> Result<Self> {
+        let _one_at_a_time = OPENING.lock().await;
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
@@ -204,7 +218,7 @@ impl SqliteStore {
             .connect_with(opts)
             .await
             .map_err(db)?;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(db)?;
+        migrate::migrate(&pool).await?;
         Ok(Self {
             pool,
             node_id: Uuid::new_v4(),
@@ -313,7 +327,7 @@ impl JobStore for SqliteStore {
                       j.max_concurrency AS "max_concurrency!: i64",
                       j.misfire_policy AS "misfire_policy!",
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
-                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
+                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64", j.prearm_secs AS "prearm_secs!: i64",
                       s.command AS "command?", s.working_dir,
                       s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
@@ -360,6 +374,7 @@ impl JobStore for SqliteStore {
                     r.backoff_strategy,
                     r.backoff_base_secs,
                     r.backoff_cap_secs,
+                    r.prearm_secs,
                 )
             })
             .collect()
@@ -446,15 +461,22 @@ impl RunStore for SqliteStore {
     }
 
     async fn next_claimable_at(&self) -> Result<Option<DateTime<Utc>>> {
-        let rec = sqlx::query!(
-            r#"SELECT MIN(jr.scheduled_for) AS "next?: DateTime<Utc>"
+        // Timestamps are text here, so the lead is taken off in Rust: the earliest run
+        // for each lead in use, then the earliest of those once each is moved forward.
+        let rows = sqlx::query!(
+            r#"SELECT j.prearm_secs AS "lead!: i64",
+                      MIN(jr.scheduled_for) AS "next?: DateTime<Utc>"
                FROM job_runs jr JOIN jobs j ON j.id = jr.job_id
-               WHERE jr.state = 'queued' AND j.enabled = 1 AND j.deleted_at IS NULL"#
+               WHERE jr.state = 'queued' AND j.enabled = 1 AND j.deleted_at IS NULL
+               GROUP BY j.prearm_secs"#
         )
-        .fetch_one(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rec.next)
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.next.map(|t| t - Duration::seconds(r.lead)))
+            .min())
     }
 
     async fn claim_job_runs(&self, worker_id: Uuid, limit: u32) -> Result<Vec<JobRun>> {
@@ -462,12 +484,21 @@ impl RunStore for SqliteStore {
         let limit = limit as i64;
         // One statement, so the count of runs in progress and the claim cannot be
         // separated by another writer: SQLite admits one write statement at a time. Each
-        // job offers its oldest due runs up to the room its limit leaves (`place <= room`);
-        // the oldest of those across jobs are taken. Runs held back by their job's limit
-        // are dropped before the LIMIT, so they do not use it up. A limit below 1 is read
-        // as 1, as in store-pg.
+        // job offers its oldest claimable runs up to the room its limit leaves
+        // (`place <= room`); the oldest of those across jobs are taken. Runs held back by
+        // their job's limit are dropped before the LIMIT, so they do not use it up. A
+        // limit below 1 is read as 1, as in store-pg.
+        //
+        // A run is claimable once it is due, or within its job's lead of being due
+        // (prearm_secs). A due run becomes running; one claimed ahead becomes armed and
+        // has no start time, for the worker to start later (start_armed_run). Due is
+        // decided by comparing the stored text with `now`, as everywhere else; the lead
+        // needs arithmetic, which julianday provides to well under a millisecond.
         let rows = sqlx::query!(
-            r#"UPDATE job_runs SET state = 'running', worker_id = ?, started_at = ?
+            r#"UPDATE job_runs
+               SET state = CASE WHEN scheduled_for <= ? THEN 'running' ELSE 'armed' END,
+                   worker_id = ?,
+                   started_at = CASE WHEN scheduled_for <= ? THEN ? END
                WHERE id IN (
                    SELECT c.id FROM (
                        SELECT jr.id, jr.scheduled_for,
@@ -476,21 +507,28 @@ impl RunStore for SqliteStore {
                               ) AS place,
                               MAX(j.max_concurrency, 1) - (
                                   SELECT COUNT(*) FROM job_runs r
-                                  WHERE r.job_id = j.id AND r.state = 'running'
+                                  WHERE r.job_id = j.id AND r.state IN ('running', 'armed')
                               ) AS room
                        FROM job_runs jr JOIN jobs j ON j.id = jr.job_id
-                       WHERE jr.state = 'queued' AND jr.scheduled_for <= ?
+                       WHERE jr.state = 'queued'
+                         AND (jr.scheduled_for <= ?
+                              OR (j.prearm_secs > 0
+                                  AND (julianday(jr.scheduled_for) - julianday(?)) * 86400.0
+                                      <= j.prearm_secs))
                          AND j.enabled = 1 AND j.deleted_at IS NULL
                    ) c
                    WHERE c.place <= c.room
                    ORDER BY c.scheduled_for LIMIT ?
                )
                RETURNING id AS "id!: Uuid", job_id AS "job_id!: Uuid",
-                         scheduled_for AS "scheduled_for!: DateTime<Utc>", state AS "state!",
+                         scheduled_for AS "scheduled_for!: DateTime<Utc>", state AS "state!: String",
                          worker_id AS "worker_id?: Uuid", exit_code, attempt AS "attempt!: i64",
                          started_at AS "started_at?: DateTime<Utc>",
                          finished_at AS "finished_at?: DateTime<Utc>""#,
+            now,
             worker_id,
+            now,
+            now,
             now,
             now,
             limit
@@ -539,6 +577,61 @@ impl RunStore for SqliteStore {
             self.runs_notify.notify_waiters();
         }
         Ok(runs)
+    }
+
+    async fn start_armed_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool> {
+        let now = Utc::now();
+        // The job is checked again: it may have been disabled since the run was armed,
+        // and a run of a disabled job is not started (claims skip them too).
+        let res = sqlx::query!(
+            "UPDATE job_runs SET state = 'running', started_at = ? \
+             WHERE id = ? AND worker_id = ? AND state = 'armed' \
+               AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_runs.job_id \
+                           AND j.enabled = 1 AND j.deleted_at IS NULL)",
+            now,
+            run_id,
+            worker_id
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        let started = res.rows_affected() > 0;
+        if started {
+            self.runs_notify.notify_waiters();
+        }
+        Ok(started)
+    }
+
+    async fn unarm_run(&self, run_id: Uuid, worker_id: Uuid) -> Result<bool> {
+        // As for a run taken back from a worker: the output goes first, while the run can
+        // still be told apart by its state.
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query!(
+            "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( \
+                 SELECT id, attempt FROM job_runs \
+                 WHERE id = ? AND worker_id = ? AND state = 'armed')",
+            run_id,
+            worker_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let res = sqlx::query!(
+            "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL \
+             WHERE id = ? AND worker_id = ? AND state = 'armed'",
+            run_id,
+            worker_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        let requeued = res.rows_affected() > 0;
+        if requeued {
+            // Claimable again: wake the workers that may take it.
+            self.runs_notify.notify_waiters();
+        }
+        Ok(requeued)
     }
 
     async fn finalize_run(
@@ -728,7 +821,7 @@ impl WorkerStore for SqliteStore {
         sqlx::query!(
             "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( \
                  SELECT id, attempt FROM job_runs \
-                 WHERE state = 'running' \
+                 WHERE state IN ('running', 'armed') \
                    AND worker_id IN (SELECT id FROM workers WHERE last_seen < ?))",
             threshold
         )
@@ -737,7 +830,7 @@ impl WorkerStore for SqliteStore {
         .map_err(db)?;
         let res = sqlx::query!(
             "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL \
-             WHERE state = 'running' AND worker_id IN (SELECT id FROM workers WHERE last_seen < ?)",
+             WHERE state IN ('running', 'armed') AND worker_id IN (SELECT id FROM workers WHERE last_seen < ?)",
             threshold
         )
         .execute(&mut *tx)
@@ -755,7 +848,7 @@ impl WorkerStore for SqliteStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         sqlx::query!(
             "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( \
-                 SELECT id, attempt FROM job_runs WHERE state = 'running' AND worker_id = ?)",
+                 SELECT id, attempt FROM job_runs WHERE state IN ('running', 'armed') AND worker_id = ?)",
             worker_id
         )
         .execute(&mut *tx)
@@ -763,7 +856,7 @@ impl WorkerStore for SqliteStore {
         .map_err(db)?;
         let res = sqlx::query!(
             "UPDATE job_runs SET state = 'queued', worker_id = NULL, started_at = NULL \
-             WHERE state = 'running' AND worker_id = ?",
+             WHERE state IN ('running', 'armed') AND worker_id = ?",
             worker_id
         )
         .execute(&mut *tx)
@@ -823,7 +916,7 @@ impl ApiStore for SqliteStore {
                       j.max_concurrency AS "max_concurrency!: i64",
                       j.misfire_policy AS "misfire_policy!",
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
-                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
+                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64", j.prearm_secs AS "prearm_secs!: i64",
                       s.command AS "command?", s.working_dir,
                       s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
@@ -871,6 +964,7 @@ impl ApiStore for SqliteStore {
                 r.backoff_strategy,
                 r.backoff_base_secs,
                 r.backoff_cap_secs,
+                r.prearm_secs,
             ),
             None => Err(ArbiterError::NotFound(format!("job {job_id}"))),
         }
@@ -1013,6 +1107,7 @@ impl ApiStore for SqliteStore {
             backoff_strategy: retry.backoff_strategy,
             backoff_base_secs: retry.backoff_base_secs,
             backoff_cap_secs: retry.backoff_cap_secs,
+            prearm_secs: 0,
         })
     }
 
@@ -1023,7 +1118,7 @@ impl ApiStore for SqliteStore {
                       j.max_concurrency AS "max_concurrency!: i64",
                       j.misfire_policy AS "misfire_policy!",
                       j.max_attempts AS "max_attempts!: i64", j.backoff_strategy AS "backoff_strategy!",
-                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64",
+                      j.backoff_base_secs AS "backoff_base_secs!: i64", j.backoff_cap_secs AS "backoff_cap_secs!: i64", j.prearm_secs AS "prearm_secs!: i64",
                       s.command AS "command?", s.working_dir,
                       s.timeout_sec AS "shell_timeout_sec?: i64",
                       h.method AS "http_method?", h.url AS "http_url?",
@@ -1071,6 +1166,7 @@ impl ApiStore for SqliteStore {
                     r.backoff_strategy,
                     r.backoff_base_secs,
                     r.backoff_cap_secs,
+                    r.prearm_secs,
                 )
             })
             .collect()
@@ -1309,6 +1405,31 @@ impl ApiStore for SqliteStore {
         self.get_job(job_id, None).await
     }
 
+    async fn set_job_prearm(&self, job_id: Uuid, prearm_secs: u32) -> Result<()> {
+        if prearm_secs > arbiter_core::MAX_PREARM_SECS {
+            return Err(ArbiterError::ValidationError(format!(
+                "a run can be claimed at most {} seconds ahead",
+                arbiter_core::MAX_PREARM_SECS
+            )));
+        }
+        let secs = prearm_secs as i64;
+        let res = sqlx::query!(
+            "UPDATE jobs SET prearm_secs = ? WHERE id = ? AND deleted_at IS NULL",
+            secs,
+            job_id
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        if res.rows_affected() == 0 {
+            return Err(ArbiterError::NotFound(format!("job {job_id} not found")));
+        }
+        self.jobs_notify.notify_waiters();
+        // The lead decides when the job's queued runs become claimable.
+        self.runs_notify.notify_waiters();
+        Ok(())
+    }
+
     async fn delete_job(&self, job_id: Uuid) -> Result<()> {
         let now = Utc::now();
         sqlx::query!("UPDATE jobs SET deleted_at = ? WHERE id = ?", now, job_id)
@@ -1356,7 +1477,7 @@ impl ApiStore for SqliteStore {
         // Only a queued run can be cancelled. Without the state guard this would also
         // relabel a running or finished run as cancelled.
         let res = sqlx::query!(
-            "UPDATE job_runs SET state = 'cancelled', finished_at = ? WHERE id = ? AND state = 'queued'",
+            "UPDATE job_runs SET state = 'cancelled', finished_at = ? WHERE id = ? AND state IN ('queued', 'armed')",
             now,
             run_id
         )
@@ -1365,7 +1486,7 @@ impl ApiStore for SqliteStore {
         .map_err(db)?;
         if res.rows_affected() == 0 {
             return Err(ArbiterError::ValidationError(format!(
-                "Run {} is not in queued state or does not exist",
+                "Run {} has already started or does not exist",
                 run_id
             )));
         }
@@ -1557,6 +1678,88 @@ impl ApiStore for SqliteStore {
             .await
             .map_err(db)?;
         Ok(n as u32)
+    }
+}
+
+#[async_trait]
+impl arbiter_core::NodeStore for SqliteStore {
+    async fn report_node(&self, node: &arbiter_core::NodeInfo) -> Result<()> {
+        let now = Utc::now();
+        let newest = migrate::MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO nodes (id, display_name, hostname, roles, build, schema_version, \
+                                started_at, last_seen, stopped_at, waiting_migration) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL) \
+             ON CONFLICT (id) DO UPDATE SET \
+                 display_name = excluded.display_name, hostname = excluded.hostname, \
+                 roles = excluded.roles, build = excluded.build, \
+                 schema_version = excluded.schema_version, \
+                 started_at = CASE WHEN nodes.stopped_at IS NULL THEN nodes.started_at \
+                                   ELSE excluded.started_at END, \
+                 last_seen = excluded.last_seen, stopped_at = NULL, waiting_migration = NULL",
+        )
+        .bind(node.id)
+        .bind(&node.display_name)
+        .bind(&node.hostname)
+        .bind(&node.roles)
+        .bind(&node.build)
+        .bind(newest)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn mark_node_stopped(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE nodes SET stopped_at = ?, waiting_migration = NULL WHERE id = ?")
+            .bind(Utc::now())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn list_nodes(&self) -> Result<Vec<arbiter_core::NodeRecord>> {
+        type Row = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id, display_name, hostname, roles, build, schema_version, started_at, \
+                    last_seen, stopped_at, waiting_migration \
+             FROM nodes ORDER BY last_seen DESC, display_name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let fresh = Utc::now() - Duration::seconds(arbiter_core::NODE_LIVE_SECS as i64);
+        Ok(rows
+            .into_iter()
+            .map(|r| arbiter_core::NodeRecord {
+                id: r.0,
+                display_name: r.1,
+                hostname: r.2,
+                roles: r.3,
+                build: r.4,
+                schema_version: r.5 as u32,
+                started_at: r.6,
+                last_seen: r.7,
+                live: r.8.is_none() && r.7 > fresh,
+                stopped_at: r.8,
+                waiting_migration: r.9.map(|v| v as u32),
+            })
+            .collect())
     }
 }
 

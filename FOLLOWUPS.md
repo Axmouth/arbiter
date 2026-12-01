@@ -77,22 +77,71 @@ Mostly "modeled but not enforced" — the credibility gap between demo and produ
 
 ## 2. Prearming (priority feature)
 
-- `[PLANNED]` Prepare slow per-run ceremony (SSH handshake, DB connect, HTTP auth token,
-  docker pull) *ahead* of the scheduled instant, then fire precisely on time with no
-  setup latency. (Seeded in `worker/src/lib.rs:170-171`.)
+Prepare slow per-run ceremony (SSH handshake, DB connect, HTTP auth token, docker pull)
+*ahead* of the scheduled instant, then fire precisely on time with no setup latency.
+Differentiator vs Cronicle, which sets up inline.
 
-  Design shape (build on the proven core, not before it):
-  - Claim window: claim where `scheduled_for - prearm_lead <= now`; prepare, then fire at
-    `scheduled_for` via a local timer.
-  - Run lifecycle gains a phase: `queued -> armed/preparing -> running -> terminal`
-    (do not overload `running`).
-  - Reaper extends: an armed run whose worker dies mid-prep must be recoverable with the
-    same fence logic. Needs conformance coverage for the armed state.
-  - Pairs with shared runner configs (below): prearm becomes "ensure the pooled
-    connection is ready" against a warm per-config pool, not a fresh open each time.
-  - Failure handling: prearm gives a window to detect setup failure before the fire
-    instant and apply the misfire policy instead of firing into failure.
-  - Differentiator vs Cronicle, which sets up inline.
+- `[DONE]` First stage: the mechanism. A job has a lead (`jobs.prearm_secs`, 0 to 30,
+  default 0; `prearmSecs` in the API, "Prepare ahead" on the job form). `claim_job_runs`
+  hands out runs that are due (running, as before) and runs within their job's lead of
+  being due (`armed`: owned by the worker, no start time). The worker resolves the run's
+  secret references, waits for the time on a local timer, asks the store to make the run
+  running (`start_armed_run`) and starts it only on a yes.
+  - The run lifecycle has the extra phase: `queued -> armed -> running -> terminal`.
+    `armed` counts against the job's concurrency limit, takes one of the worker's places,
+    can be cancelled, and is removed with the job's other upcoming runs.
+  - Reaper and stop: an armed run is requeued with the running ones when its worker is
+    declared dead or hands its runs back. A worker that is told to stop gives an armed
+    run back at once (`unarm_run`) instead of starting it, so another worker can.
+  - A lookup that fails ahead of time is made again at the run's time and only then
+    decides the run. Claiming early never fails a run that would have worked.
+  - Conformance group `prearm` (12 cases, both backends), `worker/tests/prearm.rs`.
+  - Migration `0002_prearm` on both backends, additive: nodes of the previous build keep
+    working against it as long as no job has a lead, which only a new node can set.
+  - Measured locally (shell job, database on the same machine): prepared runs started 3
+    to 14 ms after their time, unprepared ones 12 ms on average. With nothing to prepare
+    there is nothing to gain; the second stage is where the time is.
+- `[DONE]` Second stage: warm what is slow, while the run is armed.
+  - Python and Node: the interpreter is started ahead with `--hold stdin`. It imports
+    the module, runs `prepare()`, resolves the entrypoint and waits for the line "go"
+    on standard input, which the worker writes once the store has made the run running.
+    The timeout counts from there. Output written while it waits reaches the store only
+    once the run has started, so a held process leaves no trace on a run that is not
+    started here; it is stopped, with everything it started, when the run is cancelled,
+    given back or taken away.
+  - PostgreSQL and MySQL: the connection is opened ahead, and only the query is left
+    for the run's time.
+  - Setting up is given no longer than the wait, and its failure decides nothing. A
+    connection that could not be opened, or a held process that ended early (a
+    `prepare()` that raised), sends the run down the unprepared path at its time, where
+    it gets the try it would have had anyway. A `prepare()` with side effects can
+    therefore run twice in that case.
+  - Measured locally with a Node job whose `prepare()` takes 800 ms: with a 20 second
+    lead the entrypoint was called 10 and 23 ms after the run's time, without a lead
+    887 and 893 ms after it.
+  - `worker/tests/prearm.rs`: Node and Python prepared ahead and called on time, the
+    second try after a failed `prepare()`, a held process stopped on cancel, and a
+    query that finds its connection opened ahead (needs `ARBITER_TEST_DATABASE_URL`).
+  - `[PLANNED]` Left open. HTTP jobs (name lookup and connection). Per-config pools once
+    shared runner configs exist: prearm becomes "ensure the pooled connection is ready"
+    rather than a fresh open each time. A worker learns that an armed run was cancelled
+    only at the run's time, so a held process lives until then. A connection opened
+    ahead that has gone bad by the run's time fails the query as a retryable error; it
+    is not checked first, which would cost the round trip this saves.
+- `[PLANNED]` Use the window: a setup failure found ahead of the time could apply the
+  misfire or retry policy instead of firing into failure. Today the failure is only
+  retried at the time.
+- Known limits of the first stage:
+  - The lead is at most 30 seconds because the scheduler creates runs 60 seconds ahead.
+  - The run starts by the worker's clock, and one store round trip after the timer fires.
+  - A worker that crashes while it holds an armed run delays that run until the worker
+    is declared dead. Unprepared, another worker would have taken it on time. `[IDEA]`
+    let other workers take over an armed run that is overdue by more than a moment.
+  - The configuration is fixed when the run is armed: an edit to the job inside the lead
+    reaches the next run.
+  - `[IDEA]` Whether new jobs should get a lead by default, and a global default that a
+    job overrides. Off by default for now: it changes when runs are claimed, and holds
+    a worker's place for the length of the lead.
 
 ## 3. Runners + shared configs
 
@@ -442,7 +491,9 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
 - `[DONE]` Live log streaming view + run detail (the run page).
 - `[PLANNED]` Job duration graphs; per-worker run listing / worker detail.
 - `[PLANNED]` Import/export of job definitions.
-- `[PLANNED]` Surface prearm/armed status and misfire/retry config once those land.
+- `[DONE]` An armed run reads "Ready" and can be cancelled; the job form and page have
+  the lead. `[PLANNED]` No filter or count of its own for the state, and the run page does
+  not say which worker holds it.
 - `[PLANNED]` Retention: a settings control for the window (`run_retention_days` /
   `prune_interval_secs`) and a manual "prune now" action. Backend is ready:
   `POST /api/v1/runs/prune?older_than_days=N` returns the count pruned.
@@ -499,25 +550,74 @@ Cronicle's foundation (Node runtime, bespoke flat-file storage) is weaker than a
   copies the whole repository, so a change to the interface alone still rebuilds the
   binary; copy only the workspace there to keep that layer cached.
 
-## 11. Schema (`docker/init/000_schema.sql`)
+## 11. Schema (`store-pg/migrations`, `store-sqlite/migrations`)
 
-- `[PLANNED]` Schema migrations. The schema is one init script per backend, applied to an
-  empty database. Nothing upgrades an existing one: a change such as a new column or a
-  replaced index reaches a running installation only by hand (`ALTER TABLE ...`). SQLite
-  runs its script on every open with `IF NOT EXISTS`, which adds new tables and indexes
-  but never changes a table that is already there. Needed before anyone is asked to keep
-  data across an upgrade: versioned migrations for both backends, applied at start.
-  Until then `docker/upgrade_existing_database.sql` holds every change since the first
-  release of the schema, written to be run by hand against a database at any earlier
-  state, and safe to run again. A schema change that alters an existing database adds its
-  counterpart there in the same commit. It was checked by upgrading a database built
-  from the old schema and comparing it with a fresh one.
-  Changes it carries so far: `job_runner_shell.timeout_sec`, the per-tenant unique
-  indexes on connections (replacing a table constraint), `job_runs_running_job_idx`
-  (an index only: without it claims are correct but count a job's whole history), and
-  the three notification tables with their indexes (`events`, `notification_rules`,
-  `notification_deliveries`). Without those tables a PostgreSQL node cannot record a
-  failed run, so this one is not optional.
+- `[DONE]` Schema migrations. Each backend keeps its schema as numbered files in its
+  `migrations` directory, compiled into the binary (sqlx's migrator) and applied when a
+  store connects: `PgStore::new` and `SqliteStore::connect`. A node therefore creates the
+  schema in an empty database and, after an upgrade, applies what its database lacks
+  before it does anything else; no script is run by hand and Compose no longer mounts
+  one. Each migration runs in one transaction with its record (`_sqlx_migrations`).
+  Nodes that start together are serialised by an advisory lock on PostgreSQL.
+  - PostgreSQL's first migration is written to take over databases made by the init
+    script that came before, at any state from the first release on: it creates what is
+    missing and changes nothing else. Checked for each of the six states that script went
+    through (same `pg_dump` as a new database, rows kept), and for the first of them by
+    `store-pg/tests/migrations.rs` on every run. A database older than the first release
+    is refused. This replaces `docker/upgrade_existing_database.sql`.
+  - A database holding a migration the build does not know is refused: an older build
+    cannot be started against a database a newer one has upgraded.
+  - Applied migrations are recognised by a checksum of the file, so a file is never
+    edited once it has been applied anywhere. A test in each backend holds the checksums
+    and fails on an edit, on CRLF line endings (`.gitattributes` pins the files to LF),
+    and on a migration that was added without being recorded.
+  - SQLite files from before migrations carry no record of their schema and are refused.
+    No node runs on SQLite yet, so only leftovers of tests are affected.
+  - `[DONE]` Migration-aware nodes (raised 2026-12-01). A node of a newer build no longer
+    changes the schema under running nodes of an older one when they could not live
+    with the change.
+    - Every node reports to a registry, whatever its roles (`nodes` table, migration
+      `0003_nodes`; `NodeStore` on both backends): who it is, its roles, the newest
+      migration its build knows, when it was last seen. A node that stops in an orderly
+      way takes itself off at once; one that is killed ages out after 30 seconds.
+    - Each migration states whether nodes without it can go on working (`OlderNodes`
+      in the notes beside its checksum, `store-pg/src/migrate.rs`): `CanStay` or
+      `MustStop`. A test refuses a migration without a note. All three so far can stay.
+    - A node starts through `PgStore::start`. It applies what older nodes can live with
+      at once. At a `MustStop` migration it looks for running nodes whose build lacks
+      it; if there are any it applies nothing further, records in the registry that it
+      is waiting and for which migration, logs who is in the way, and tries again every
+      5 seconds. It goes ahead when they have stopped.
+    - The nodes in its way pass the word on, since the waiting node serves nothing: a
+      warning in their log, `GET /nodes` (every node, and each waiting upgrade with the
+      nodes holding it), and a notice on every page of the interface naming the waiting
+      node and the nodes to stop.
+    - The platform owner can let it go ahead without stopping them (`POST
+      /nodes/upgrade/allow`, a button on the notice behind a confirmation). The
+      allowance is for one migration and is used up by it.
+    - Builds from before the registry are seen through the `workers` table: a worker
+      that reports without an entry among the nodes is in the way of any `MustStop`
+      migration. Such a build without the worker role cannot be seen.
+    - The check and the node's own entry are made under the migrator's lock, so a node
+      that got through its start before the check is on record, and one that starts
+      after it finds the newer schema and refuses.
+    - `store-pg/tests/migrations.rs` stands a later build in with extra migrations:
+      held back while an older node runs, released when it stops or goes silent or the
+      upgrade is allowed, earlier migrations applied and later ones not, newer nodes not
+      holding each other back. Conformance group `nodes`. Checked on the local node: the
+      notice, allowing and taking back, the log line, and the stop record.
+    - `[PLANNED]` Left open. Nothing proves a `CanStay` claim: it is the author's reading
+      of the previous build, and a wrong one is found the hard way. A list of nodes in
+      the interface (the registry is only shown when something waits). A waiting node
+      has no health endpoint, so an orchestrator sees a container that is up and silent.
+      The older nodes do not stop or drain themselves when the upgrade is allowed. The
+      SQLite backend holds nothing back, having one node. `PgStore::new`, used by tests
+      and tools, applies everything at once.
+  - `[PLANNED]` Left open. No way to turn the automatic step off, to see what would be
+    applied, or to apply it from the CLI ahead of a deployment. No downgrade path other
+    than restoring a backup. The database user needs the right to change the schema, and
+    on PostgreSQL older than 13 creating the `uuid-ossp` extension in an empty database
+    needs a superuser.
 - `[PLANNED]` Scheduled-vs-template jobs, retry/acceptance config, name uniqueness,
   HTTP-runner auth step, SSH prepare step, misfire-policy storage rework + constraints.
 - `[PLANNED]` Unique constraint on job runner-config rows (one config per job per type).

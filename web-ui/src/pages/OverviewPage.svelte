@@ -23,13 +23,14 @@
       const after = new Date(now - WINDOW_MS).toISOString()
       // "due" counts runs whose time has come. The scheduler also queues runs a little
       // ahead of time; those are not runs of the last hour yet, so only their number is
-      // taken, from the count without an upper bound.
+      // taken, from the count without an upper bound. Runs a worker holds ready for their
+      // time are still waiting as far as this page is concerned, and count as queued.
       const [due, all, runs] = await Promise.all([
         countRuns({ after, before: new Date(now).toISOString() }),
         countRuns({ after }),
         listRuns({ after, limit: CHART_RUN_LIMIT }),
       ])
-      return { counts: { ...due, queued: all.queued }, total: due.queued + due.running + due.succeeded + due.failed + due.cancelled, runs, at: now }
+      return { counts: { ...due, queued: all.queued + all.armed }, total: due.queued + due.armed + due.running + due.succeeded + due.failed + due.cancelled, runs, at: now }
     },
     { stream: streams.runs },
   )

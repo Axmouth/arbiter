@@ -15,14 +15,12 @@ use arbiter_store_tests::{
 use libtest_mimic::{Arguments, Failed, Trial};
 use uuid::Uuid;
 
-/// The arbiter schema, applied to each fresh test database.
-const SCHEMA_SQL: &str = include_str!("../../docker/init/000_schema.sql");
-
 /// Postgres backend. The single place where PG is set up: it uses
 /// `ARBITER_TEST_DATABASE_URL` if set, otherwise spins a throwaway Postgres
 /// container for the test process (so local `cargo test` needs no manual setup).
-/// Each `fresh()` creates a brand-new database, applies the schema, and returns a
-/// `PgStore`.
+/// Each `fresh()` creates a brand-new, empty database and returns a `PgStore` on it;
+/// connecting the store applies the migrations, so every case runs on the schema a node
+/// would create.
 struct PgBackend {
     /// Connection URL without the trailing `/<database>` component.
     base: String,
@@ -74,50 +72,12 @@ impl BackendFactory for PgBackend {
     }
 
     async fn fresh(&self) -> StoreRef {
-        let db = format!("conf_{}", Uuid::new_v4().simple());
-
-        let admin = sqlx::PgPool::connect(&format!("{}/postgres", self.base))
-            .await
-            .expect("connect to maintenance database");
-        sqlx::raw_sql(&format!("CREATE DATABASE \"{db}\""))
-            .execute(&admin)
-            .await
-            .expect("create test database");
-        admin.close().await;
-
-        let url = format!("{}/{}", self.base, db);
-        let pool = sqlx::PgPool::connect(&url)
-            .await
-            .expect("connect to fresh database");
-        sqlx::raw_sql(SCHEMA_SQL)
-            .execute(&pool)
-            .await
-            .expect("apply schema");
-        pool.close().await;
-
-        let store = PgStore::new(&url).await.expect("PgStore::new");
-        Arc::new(store) as StoreRef
+        let url = pg_fresh_db(&self.base).await;
+        Arc::new(PgStore::new(&url).await.expect("PgStore::new")) as StoreRef
     }
 
     async fn durable_handle(&self) -> Option<Box<dyn DurableHandle>> {
-        let db = format!("conf_{}", Uuid::new_v4().simple());
-        let admin = sqlx::PgPool::connect(&format!("{}/postgres", self.base))
-            .await
-            .expect("connect to maintenance database");
-        sqlx::raw_sql(&format!("CREATE DATABASE \"{db}\""))
-            .execute(&admin)
-            .await
-            .expect("create test database");
-        admin.close().await;
-        let url = format!("{}/{}", self.base, db);
-        let pool = sqlx::PgPool::connect(&url)
-            .await
-            .expect("connect to fresh database");
-        sqlx::raw_sql(SCHEMA_SQL)
-            .execute(&pool)
-            .await
-            .expect("apply schema");
-        pool.close().await;
+        let url = pg_fresh_db(&self.base).await;
         Some(Box::new(PgDurable { url }))
     }
 
@@ -140,7 +100,7 @@ impl DurableHandle for PgDurable {
     }
 }
 
-/// Build a fresh, schema-loaded Postgres database and return its URL.
+/// Creates a new, empty Postgres database and returns its URL.
 async fn pg_fresh_db(base: &str) -> String {
     let db = format!("conf_{}", Uuid::new_v4().simple());
     let admin = sqlx::PgPool::connect(&format!("{base}/postgres"))
@@ -152,14 +112,6 @@ async fn pg_fresh_db(base: &str) -> String {
         .expect("create test database");
     admin.close().await;
     let url = format!("{base}/{db}");
-    let pool = sqlx::PgPool::connect(&url)
-        .await
-        .expect("connect to fresh database");
-    sqlx::raw_sql(SCHEMA_SQL)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    pool.close().await;
     url
 }
 

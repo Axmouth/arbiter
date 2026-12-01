@@ -153,8 +153,9 @@ dev-dependencies pull in the concrete backends + `testcontainers` + `libtest-mim
 
 `PgBackend` is the single home for PG setup: on construction it reads
 `ARBITER_TEST_DATABASE_URL`, or spins one Postgres container for the test process; each
-`fresh()` creates a new database, applies the schema (`docker/init`), and returns a
-`PgStore`. SQLite's factory hands out a fresh temp file. Adding a backend = implement
+`fresh()` creates a new, empty database and returns a `PgStore` on it; connecting the
+store applies the migrations (`store-pg/migrations`), so the cases run on the schema a
+node would create. SQLite's factory hands out a fresh temp file. Adding a backend = implement
 `BackendFactory` once and add one line to the runner's `Vec`.
 
 ### 1.5 CI wiring
@@ -170,7 +171,7 @@ dev-dependencies pull in the concrete backends + `testcontainers` + `libtest-mim
   `DATABASE_URL` is unset), so no live database is needed just to compile. Regenerate
   per crate with `cargo sqlx prepare` when queries change: Postgres needs a live DB
   (`DATABASE_URL=postgres://...`), SQLite builds a throwaway one from
-  `store-sqlite/schema.sql`. A mixed Postgres+SQLite workspace cannot share one
+  `store-sqlite/migrations` (`sqlx migrate run --source store-sqlite/migrations`). A mixed Postgres+SQLite workspace cannot share one
   `DATABASE_URL`, which is exactly why the offline caches are committed.
 
 ### 1.6 Bringing up single-node SQLite (worked approach)

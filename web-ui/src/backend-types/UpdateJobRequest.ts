@@ -9,6 +9,10 @@ export type UpdateJobRequest = { name: string | null, scheduleCron: string | nul
  */
 retry: RetryConfig | null, 
 /**
+ * If present, replace how far ahead of its time a run may be claimed and prepared.
+ */
+prearmSecs: number | null, 
+/**
  * If present, replace the job's environment variables (replace-all).
  */
 env: { [key in string]?: string } | null, };

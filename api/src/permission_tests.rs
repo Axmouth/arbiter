@@ -643,6 +643,52 @@ async fn a_job_limit_below_one_is_refused() {
     assert_eq!(set(3).await, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn a_lead_is_stored_and_one_beyond_the_longest_is_refused() {
+    let w = world().await;
+    let longest = arbiter_core::MAX_PREARM_SECS;
+    let mut body = job_body("too-far-ahead");
+    body["prearmSecs"] = json!(longest + 1);
+    let create = w.status(&w.system_admin, Method::POST, "/api/v1/jobs", Some(body));
+    assert_eq!(create.await, StatusCode::BAD_REQUEST);
+
+    let mut body = job_body("ahead");
+    body["prearmSecs"] = json!(5);
+    let (status, created) = w.send(Some(&w.system_admin), Method::POST, "/api/v1/jobs", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["prearmSecs"], 5, "the answer to creating it already says so");
+    let path = format!("/api/v1/jobs/{}", created["id"].as_str().expect("job id"));
+
+    let set = |secs: u32| w.send(Some(&w.system_admin), Method::PATCH, &path, Some(json!({ "prearmSecs": secs })));
+    assert_eq!(set(longest + 1).await.0, StatusCode::BAD_REQUEST);
+    let (status, updated) = set(longest).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["prearmSecs"], longest);
+
+    // A change that does not mention the lead leaves it alone.
+    let (_, renamed) = w.send(Some(&w.system_admin), Method::PATCH, &path, Some(json!({ "name": "still-ahead" }))).await;
+    assert_eq!(renamed["prearmSecs"], longest);
+    let (_, off) = set(0).await;
+    assert_eq!(off["prearmSecs"], 0);
+}
+
+#[tokio::test]
+async fn the_nodes_are_for_everyone_to_see_and_an_upgrade_is_the_platform_owner_s_to_allow() {
+    let w = world().await;
+    let (status, view) = w.send(Some(&w.tenant_viewer), Method::GET, "/api/v1/nodes", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(view["upgrades"].as_array().expect("a list").is_empty(), "nothing waits");
+    assert_eq!(w.send(None, Method::GET, "/api/v1/nodes", None).await.0, StatusCode::UNAUTHORIZED);
+
+    let allow = |actor| w.status(actor, Method::POST, "/api/v1/nodes/upgrade/allow", Some(json!({ "migration": 9 })));
+    assert_eq!(allow(&w.tenant_admin).await, StatusCode::FORBIDDEN);
+    assert_eq!(allow(&w.tenant_operator).await, StatusCode::FORBIDDEN);
+    // Nothing is waiting for migration 9, so there is nothing to allow.
+    assert_eq!(allow(&w.system_admin).await, StatusCode::BAD_REQUEST);
+    let take_back = w.status(&w.system_admin, Method::POST, "/api/v1/nodes/upgrade/allow", Some(json!({ "migration": null })));
+    assert_eq!(take_back.await, StatusCode::OK);
+}
+
 fn rule_body(name: &str) -> Value {
     json!({ "name": name, "url": "https://hooks.example/arbiter", "jobId": null, "signingSecret": null })
 }

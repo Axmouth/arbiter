@@ -75,6 +75,9 @@ Or run the pieces yourself against your own Postgres:
 cargo run -p arbiter-node
 ```
 
+The database only has to exist. A node creates the schema in an empty one, and after an
+upgrade applies whatever changes its database lacks before it starts work.
+
 `arbiter-node` is the single binary for the whole system. It is a cluster member with
 its own identity that runs any subset of three roles — `api`, `scheduler`, `worker` —
 toggled by config. All-on is the single-node default; split them to compose a cluster

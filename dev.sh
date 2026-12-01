@@ -37,8 +37,8 @@ fi
 step "Starting Postgres (compose service 'postgres')"
 $COMPOSE -f "$COMPOSE_FILE" up -d postgres
 
-# Force a TCP check (-h/-p): on first run the entrypoint runs init scripts against a
-# socket-only temp server, so a local-socket pg_isready would report ready while the
+# Force a TCP check (-h/-p): on first run the entrypoint creates the user and database on
+# a socket-only temp server, so a local-socket pg_isready would report ready while the
 # real TCP server (what the node connects to) is still down.
 step "Waiting for Postgres to accept TCP connections"
 pg_ready() {

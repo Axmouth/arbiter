@@ -63,6 +63,29 @@ function structuredError(err) {
   return { type: "Error", message: String(err), stack: [] };
 }
 
+// Whether the entrypoint may be called: at once, unless the process is held. With
+// --hold stdin the process was started ahead of the run's time and waits here, after
+// the module is loaded and `prepare` has run, for the line "go" on standard input.
+// Standard input closing without that line means the run is not this process's to do.
+function released(args) {
+  if (args["hold"] !== "stdin") {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let seen = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      seen += chunk;
+      const end = seen.indexOf("\n");
+      if (end >= 0) {
+        process.stdin.pause();
+        resolve(seen.slice(0, end).trim() === "go");
+      }
+    });
+    process.stdin.on("end", () => resolve(seen.trim() === "go"));
+  });
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const resultFile = args["result-file"];
@@ -85,6 +108,9 @@ async function main() {
     const fn = mod[entry];
     if (typeof fn !== "function") {
       throw new TypeError(`entrypoint '${entry}' is not a function`);
+    }
+    if (!(await released(args))) {
+      process.exit(0);
     }
     const ret = await fn(ctx);
     output = ret === undefined ? null : ret;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Board, { type Camera } from './components/Board.svelte'
   import Header, { type Section } from './components/Header.svelte'
+  import UpgradeNotice from './components/UpgradeNotice.svelte'
   import { matchRoute, router } from './lib/router.svelte'
   import ApiDocsPage from './pages/ApiDocsPage.svelte'
   import OverviewPage from './pages/OverviewPage.svelte'
@@ -101,6 +102,7 @@
   <Header {section} />
   <div class="band" aria-hidden="true"></div>
   <main class="wrap">
+    <UpgradeNotice />
     {#if view.page === 'overview'}
       <OverviewPage />
     {:else if view.page === 'jobs'}

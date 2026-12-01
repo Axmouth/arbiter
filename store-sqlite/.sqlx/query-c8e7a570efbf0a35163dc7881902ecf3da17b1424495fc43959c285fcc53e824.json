@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM run_log_chunks WHERE (run_id, attempt) IN ( SELECT id, attempt FROM job_runs WHERE id = ? AND worker_id = ? AND state = 'armed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c8e7a570efbf0a35163dc7881902ecf3da17b1424495fc43959c285fcc53e824"
+}

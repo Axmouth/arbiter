@@ -68,8 +68,16 @@ impl MockStore {
 
 impl Store for MockStore {}
 
+impl arbiter_core::NodeStore for MockStore {}
+
 #[async_trait]
 impl RunStore for MockStore {
+    async fn start_armed_run(&self, _: Uuid, _: Uuid) -> Result<bool> {
+        Ok(false)
+    }
+    async fn unarm_run(&self, _: Uuid, _: Uuid) -> Result<bool> {
+        Ok(false)
+    }
     async fn claim_job_runs(&self, _worker_id: Uuid, _limit: u32) -> Result<Vec<JobRun>> {
         let now = self.clock.now();
         let due = *self.due.lock().expect("lock");
@@ -220,6 +228,9 @@ impl ApiStore for MockStore {
         _: Option<MisfirePolicy>,
         _: Option<RetryConfig>,
     ) -> Result<JobSpec> {
+        unimplemented!()
+    }
+    async fn set_job_prearm(&self, _: Uuid, _: u32) -> Result<()> {
         unimplemented!()
     }
     async fn delete_job(&self, _: Uuid) -> Result<()> {

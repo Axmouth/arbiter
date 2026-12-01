@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT j.id\n            FROM jobs j\n            JOIN (\n                SELECT jr.job_id, MIN(jr.scheduled_for) AS first_due\n                FROM job_runs jr\n                JOIN jobs lead ON lead.id = jr.job_id\n                WHERE jr.state = 'queued'\n                  AND jr.scheduled_for <= now() + lead.prearm_secs * interval '1 second'\n                GROUP BY jr.job_id\n            ) due ON due.job_id = j.id\n            WHERE j.enabled = TRUE\n              AND j.deleted_at IS NULL\n              AND (SELECT COUNT(*) FROM job_runs r\n                   WHERE r.job_id = j.id AND r.state IN ('running', 'armed'))\n                  < GREATEST(j.max_concurrency, 1)\n            ORDER BY due.first_due\n            LIMIT $1\n            FOR NO KEY UPDATE OF j SKIP LOCKED\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f1c2502bbb5cbbd6e50c9bfc9469c32e79d5935c7bdf93368bec52448d519b0b"
+}

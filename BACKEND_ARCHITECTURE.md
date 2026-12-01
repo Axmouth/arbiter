@@ -69,7 +69,7 @@ durability needs, and query patterns. The ideal backend handles each differently
   hold them if you want them on the coordination plane.
 
 - **Job runs are two datasets wearing one table.** This is the key realization.
-  `job_runs` (`docker/init/000_schema.sql:154`) mixes:
+  `job_runs` (`store-pg/migrations/0001_baseline.sql`) mixes:
   - a hot **control record** — `state`, `worker_id`, `scheduled_for`, `queue`, and
     (new) the fencing `epoch`. Small, frequently updated, on the critical path,
     must be strongly consistent and single-writer so claims and transitions are

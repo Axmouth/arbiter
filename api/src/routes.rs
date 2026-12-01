@@ -55,6 +55,19 @@ fn concurrency_below_one<T: serde::Serialize>() -> ApiResponse<T> {
     )
 }
 
+/// A lead longer than the scheduler creates runs ahead would never be reached. Refused
+/// instead of stored and silently cut short.
+fn prearm_too_long<T: serde::Serialize>() -> ApiResponse<T> {
+    ApiResponse::error(
+        StatusCode::BAD_REQUEST,
+        "invalid_prearm",
+        format!(
+            "A run can be prepared at most {} seconds ahead",
+            arbiter_core::MAX_PREARM_SECS
+        ),
+    )
+}
+
 #[utoipa::path(
     post,
     path = "/jobs",
@@ -82,8 +95,11 @@ pub async fn create_job(
     if req.max_concurrency == Some(0) {
         return Ok(concurrency_below_one());
     }
+    if req.prearm_secs.is_some_and(|secs| secs > arbiter_core::MAX_PREARM_SECS) {
+        return Ok(prearm_too_long());
+    }
 
-    let job = match state
+    let mut job = match state
         .store
         .create_job(
             claims.create_tenant(),
@@ -114,6 +130,18 @@ pub async fn create_job(
             "db_error",
             e.to_string(),
         ));
+    }
+
+    // A job is created disabled, so nothing can be claimed for it between the two steps.
+    if let Some(secs) = req.prearm_secs.filter(|secs| *secs > 0) {
+        if let Err(e) = state.store.set_job_prearm(job.id, secs).await {
+            return Ok(ApiResponse::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                e.to_string(),
+            ));
+        }
+        job.prearm_secs = secs;
     }
 
     Ok(ApiResponse::ok(job, StatusCode::CREATED))
@@ -333,9 +361,23 @@ pub async fn update_job(
     if req.max_concurrency == Some(0) {
         return Ok(concurrency_below_one());
     }
+    if req.prearm_secs.is_some_and(|secs| secs > arbiter_core::MAX_PREARM_SECS) {
+        return Ok(prearm_too_long());
+    }
 
     if let Some(env) = req.env
         && let Err(e) = state.store.set_job_env(job_id, env).await
+    {
+        return Ok(ApiResponse::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            e.to_string(),
+        ));
+    }
+
+    // Before the update below, whose answer is the job as it then is.
+    if let Some(secs) = req.prearm_secs
+        && let Err(e) = state.store.set_job_prearm(job_id, secs).await
     {
         return Ok(ApiResponse::error(
             StatusCode::INTERNAL_SERVER_ERROR,
