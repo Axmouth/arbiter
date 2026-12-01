@@ -1,0 +1,5 @@
+# Migrations are compiled into the binary and recognised, once applied, by a checksum of
+# their bytes. A checkout that turned their line endings into CRLF would produce a build
+# that every existing database refuses, so they are LF everywhere.
+store-pg/migrations/*.sql text eol=lf
+store-sqlite/migrations/*.sql text eol=lf

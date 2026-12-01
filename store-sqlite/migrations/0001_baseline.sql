@@ -1,9 +1,12 @@
--- SQLite schema for the embedded arbiter backend.
--- Used both at runtime (applied on connect) and to build the compile-time
--- query-check database for sqlx's offline cache.
+-- The SQLite schema as of the first versioned migration, for the embedded backend. Holds
+-- the same data as the PostgreSQL schema in SQLite's types.
+--
+-- A migration is identified by a checksum of this file's bytes once it has been applied
+-- anywhere. It is not edited afterwards, comments included; a change to the schema is a
+-- new file.
 
 -- Tenancy (see TENANCY.md). The default tenant owns rows created without an explicit one.
-CREATE TABLE IF NOT EXISTS tenants (
+CREATE TABLE tenants (
     id TEXT PRIMARY KEY,
     name TEXT UNIQUE NOT NULL,
     created_at TEXT NOT NULL
@@ -13,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tenants (
 INSERT OR IGNORE INTO tenants (id, name, created_at)
 VALUES (x'00000000000000000000000000000001', 'default', '1970-01-01T00:00:00+00:00');
 
-CREATE TABLE IF NOT EXISTS workers (
+CREATE TABLE workers (
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
     hostname TEXT NOT NULL,
@@ -24,7 +27,7 @@ CREATE TABLE IF NOT EXISTS workers (
     version TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS jobs (
+CREATE TABLE jobs (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     schedule_cron TEXT,
@@ -41,14 +44,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     deleted_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS job_runner_shell (
+CREATE TABLE job_runner_shell (
     job_id TEXT PRIMARY KEY,
     command TEXT NOT NULL,
     working_dir TEXT,
     timeout_sec INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS job_runner_http (
+CREATE TABLE job_runner_http (
     job_id TEXT PRIMARY KEY,
     method TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -57,14 +60,14 @@ CREATE TABLE IF NOT EXISTS job_runner_http (
     timeout_sec INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS job_runner_python (
+CREATE TABLE job_runner_python (
     job_id TEXT PRIMARY KEY,
     module TEXT NOT NULL,
     class_name TEXT NOT NULL,
     timeout_sec INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS job_runner_node (
+CREATE TABLE job_runner_node (
     job_id TEXT PRIMARY KEY,
     module TEXT NOT NULL,
     function_name TEXT NOT NULL,
@@ -72,14 +75,14 @@ CREATE TABLE IF NOT EXISTS job_runner_node (
 );
 
 -- Per-job environment variables, injected into subprocess runners (shell/python/node).
-CREATE TABLE IF NOT EXISTS job_env_vars (
+CREATE TABLE job_env_vars (
     job_id TEXT NOT NULL,
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (job_id, key)
 );
 
-CREATE TABLE IF NOT EXISTS job_runs (
+CREATE TABLE job_runs (
     id TEXT PRIMARY KEY,
     job_id TEXT NOT NULL,
     scheduled_for TEXT NOT NULL,
@@ -97,13 +100,13 @@ CREATE TABLE IF NOT EXISTS job_runs (
     config_snapshot TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS job_runs_unique_run ON job_runs(job_id, scheduled_for);
+CREATE UNIQUE INDEX job_runs_unique_run ON job_runs(job_id, scheduled_for);
 
 -- Serves the count behind the per-job concurrency limit, taken on every claim. Partial, so
 -- it holds only the runs in progress and not a job's whole history.
-CREATE INDEX IF NOT EXISTS job_runs_running_job_idx ON job_runs(job_id) WHERE state = 'running';
+CREATE INDEX job_runs_running_job_idx ON job_runs(job_id) WHERE state = 'running';
 
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE users (
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
@@ -112,13 +115,13 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS leader_lease (
+CREATE TABLE leader_lease (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     holder TEXT,
     expires_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS settings (
+CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -126,7 +129,7 @@ CREATE TABLE IF NOT EXISTS settings (
 
 -- Secrets subsystem (see SECRETS.md). Only ciphertext, sealed key blobs, and public
 -- keys live here. The KEK plaintext never touches the DB.
-CREATE TABLE IF NOT EXISTS secrets (
+CREATE TABLE secrets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     value_ct BLOB NOT NULL,
@@ -140,14 +143,14 @@ CREATE TABLE IF NOT EXISTS secrets (
     UNIQUE (tenant_id, name)
 );
 
-CREATE TABLE IF NOT EXISTS kek_versions (
+CREATE TABLE kek_versions (
     version INTEGER PRIMARY KEY,
     state TEXT NOT NULL,
     created_at TEXT NOT NULL,
     retired_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS node_keys (
+CREATE TABLE node_keys (
     node_id TEXT NOT NULL,
     key_version INTEGER NOT NULL,
     public_key BLOB NOT NULL,
@@ -157,7 +160,7 @@ CREATE TABLE IF NOT EXISTS node_keys (
     PRIMARY KEY (node_id, key_version)
 );
 
-CREATE TABLE IF NOT EXISTS kek_shares (
+CREATE TABLE kek_shares (
     version INTEGER NOT NULL,
     node_id TEXT NOT NULL,
     wrapped_kek BLOB NOT NULL,
@@ -166,7 +169,7 @@ CREATE TABLE IF NOT EXISTS kek_shares (
 );
 
 -- Append-only run output, one chunk per flush per stream (source of truth for output).
-CREATE TABLE IF NOT EXISTS run_log_chunks (
+CREATE TABLE run_log_chunks (
     run_id TEXT NOT NULL,
     attempt INTEGER NOT NULL,
     seq INTEGER NOT NULL,
@@ -179,7 +182,7 @@ CREATE TABLE IF NOT EXISTS run_log_chunks (
 -- Shared DB connection configs (per engine). password_secret holds a secret reference
 -- (secret:<name>), never a plaintext password. Storing configs is backend-agnostic;
 -- executing pgsql/mysql runners is still Postgres-only.
-CREATE TABLE IF NOT EXISTS pgsql_configs (
+CREATE TABLE pgsql_configs (
     id BLOB PRIMARY KEY,
     name TEXT NOT NULL,
     host TEXT NOT NULL,
@@ -191,7 +194,7 @@ CREATE TABLE IF NOT EXISTS pgsql_configs (
     deleted_at TEXT DEFAULT NULL
 );
 
-CREATE TABLE IF NOT EXISTS mysql_configs (
+CREATE TABLE mysql_configs (
     id BLOB PRIMARY KEY,
     name TEXT NOT NULL,
     host TEXT NOT NULL,
@@ -205,16 +208,16 @@ CREATE TABLE IF NOT EXISTS mysql_configs (
 
 -- A tenant may hold one live connection per target (host, port, user, database). Partial
 -- indexes: deleted connections do not count, and tenants do not block one another.
-CREATE UNIQUE INDEX IF NOT EXISTS pgsql_configs_target_per_tenant
+CREATE UNIQUE INDEX pgsql_configs_target_per_tenant
     ON pgsql_configs (tenant_id, host, port, username, database)
     WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS mysql_configs_target_per_tenant
+CREATE UNIQUE INDEX mysql_configs_target_per_tenant
     ON mysql_configs (tenant_id, host, port, username, database)
     WHERE deleted_at IS NULL;
 
 -- Events and notifications (see NOTIFICATIONS.md, and the comments on the same tables in
 -- docker/init/000_schema.sql). payload is core::EventPayload as JSON text.
-CREATE TABLE IF NOT EXISTS events (
+CREATE TABLE events (
     id BLOB PRIMARY KEY,
     tenant_id BLOB NOT NULL,
     kind TEXT NOT NULL,
@@ -224,7 +227,7 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS notification_rules (
+CREATE TABLE notification_rules (
     id BLOB PRIMARY KEY,
     tenant_id BLOB NOT NULL,
     name TEXT NOT NULL,
@@ -236,7 +239,7 @@ CREATE TABLE IF NOT EXISTS notification_rules (
     deleted_at TEXT DEFAULT NULL
 );
 
-CREATE TABLE IF NOT EXISTS notification_deliveries (
+CREATE TABLE notification_deliveries (
     id BLOB PRIMARY KEY,
     rule_id BLOB NOT NULL,
     event_id BLOB NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -250,10 +253,10 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
     UNIQUE (rule_id, event_id)
 );
 
-CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
+CREATE INDEX notification_deliveries_due_idx
     ON notification_deliveries(next_attempt_at) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS notification_deliveries_rule_idx
+CREATE INDEX notification_deliveries_rule_idx
     ON notification_deliveries(rule_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS notification_rules_tenant_idx
+CREATE INDEX notification_rules_tenant_idx
     ON notification_rules(tenant_id) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS events_created_idx ON events(created_at);
+CREATE INDEX events_created_idx ON events(created_at);

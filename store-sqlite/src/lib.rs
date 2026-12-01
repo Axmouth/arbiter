@@ -3,7 +3,9 @@
 //! Uses sqlx's compile-time-checked `query!` macros. Because SQLite is dynamically
 //! typed, output columns carry explicit overrides (`id!: Uuid`, timestamps as
 //! `DateTime<Utc>`). Building offline uses the committed `.sqlx` cache; regenerate
-//! it with `cargo sqlx prepare` against a SQLite DB built from `schema.sql`.
+//! it with `cargo sqlx prepare` against a SQLite DB built from the files in `migrations/`
+//! (`sqlx migrate run --source store-sqlite/migrations`). The schema itself is described
+//! in the [`migrate`] module.
 //!
 //! Claims are a single `UPDATE ... RETURNING` under WAL + `busy_timeout`, which
 //! serializes writers correctly without SQLite's read-then-write deadlock.
@@ -32,7 +34,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use uuid::Uuid;
 
-const SCHEMA: &str = include_str!("../schema.sql");
+pub mod migrate;
 
 fn db<E: std::fmt::Display>(e: E) -> ArbiterError {
     ArbiterError::DatabaseError(e.to_string())
@@ -191,9 +193,19 @@ pub struct SqliteStore {
     deliveries_notify: std::sync::Arc<tokio::sync::Notify>,
 }
 
+/// One opening at a time within the process. Stores opened together on the same new file
+/// otherwise fail: some get "database is locked" at once, without `busy_timeout` being
+/// waited out (seen with sixteen at a time; setting up a new file in WAL mode is the
+/// likely step), and those that got through would each find the file empty and try to
+/// create the schema. Other processes are not covered: the embedded backend is for a
+/// single node.
+static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 impl SqliteStore {
-    /// Open (creating if needed) a SQLite store at `path` and apply the schema.
+    /// Opens the SQLite store at `path`, creating the file if needed, and brings its
+    /// schema up to date (see [`migrate`]).
     pub async fn connect(path: &str) -> Result<Self> {
+        let _one_at_a_time = OPENING.lock().await;
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
@@ -204,7 +216,7 @@ impl SqliteStore {
             .connect_with(opts)
             .await
             .map_err(db)?;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(db)?;
+        migrate::migrate(&pool).await?;
         Ok(Self {
             pool,
             node_id: Uuid::new_v4(),
